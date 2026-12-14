@@ -1,0 +1,40 @@
+name: deploy
+on: { workflow_dispatch: {} }
+permissions: { id-token: write, contents: read }
+env:
+  RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2   # OIDC federated credential; no stored secrets
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Infrastructure (without apps)
+        run: |
+          az deployment group create -g "$RG" -f infra/bicep/main.bicep -p infra/bicep/main.parameters.json \
+            -p githubWebhookSecret="${{ secrets.GH_WEBHOOK_SECRET }}" githubAppPrivateKey="${{ secrets.GH_APP_PRIVATE_KEY }}" \
+               githubAppId="${{ vars.GH_APP_ID }}" deployApps=false --query properties.outputs -o json > outputs.json
+          echo "ACR=$(jq -r .registryName.value outputs.json)" >> "$GITHUB_ENV"
+      - name: Build and push images (one image per service, built in ACR)
+        run: |
+          TAG=${{ github.sha }}
+          az acr build -r "$ACR" -t codeguardian-base:$TAG -f deploy/docker/base.Dockerfile .
+          for svc in gateway auth repository scan findings reporting github-integration knowledge memory orchestrator \
+                     scanner validator reporter report-validator pr-gate mcp-repository mcp-github; do
+            az acr build -r "$ACR" -t codeguardian-$svc:$TAG -f deploy/docker/$svc.Dockerfile \
+              --build-arg BASE_IMAGE=$ACR.azurecr.io/codeguardian-base:$TAG .
+          done
+          az acr build -r "$ACR" -t codeguardian-mcp-analysis:$TAG -f deploy/docker/mcp-analysis.Dockerfile .
+          az acr build -r "$ACR" -t codeguardian-frontend:$TAG -f docker/Dockerfile.frontend \
+            --build-arg VITE_AUTH_MODE=entra --build-arg VITE_ENTRA_CLIENT_ID=${{ vars.ENTRA_SPA_CLIENT_ID }} \
+            --build-arg VITE_ENTRA_TENANT_ID=${{ vars.AZURE_TENANT_ID }} --build-arg VITE_ENTRA_API_SCOPE=${{ vars.ENTRA_API_SCOPE }} .
+      - name: Container Apps
+        run: |
+          az deployment group create -g "$RG" -f infra/bicep/main.bicep -p infra/bicep/main.parameters.json \
+            -p githubWebhookSecret="${{ secrets.GH_WEBHOOK_SECRET }}" githubAppPrivateKey="${{ secrets.GH_APP_PRIVATE_KEY }}" \
+               githubAppId="${{ vars.GH_APP_ID }}" deployApps=true imageTag=${{ github.sha }}

@@ -1,0 +1,217 @@
+# CodeGuardian vendored Semgrep rules (Python). Offline: no registry download.
+# metadata.codeguardian_severity sets the platform severity deterministically.
+rules:
+  - id: sql-injection-string-built-query
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query is built from string formatting or concatenation and passed to execute().
+      Untrusted input can change the query (SQL injection). Use parameterised queries.
+    metadata:
+      cwe: "CWE-89"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+      codeguardian_severity: CRITICAL
+      category_cg: injection
+      title: SQL injection via string-built query
+      fix: 'cursor.execute("SELECT ... WHERE id = ?", (user_id,))'
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute(f"...", ...)
+          - pattern: $CUR.execute("..." % $X, ...)
+          - pattern: $CUR.execute("..." + $X, ...)
+          - pattern: $CUR.execute("...".format(...), ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = f"..."
+                  ...
+              - pattern: $CUR.execute($Q, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = "..." + $X
+                  ...
+              - pattern: $CUR.execute($Q, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = "..." % $X
+                  ...
+              - pattern: $CUR.execute($Q, ...)
+
+  - id: command-injection-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess is called with shell=True and a non-literal command; input can inject shell commands.
+    metadata:
+      cwe: "CWE-78"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+      codeguardian_severity: CRITICAL
+      category_cg: injection
+      title: OS command injection (shell=True)
+      fix: "subprocess.run([\"ping\", \"-c\", \"1\", host], check=True)  # argument list, no shell"
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+      - pattern-not: subprocess.$F("...", ..., shell=True, ...)
+
+  - id: os-system-non-literal
+    languages: [python]
+    severity: ERROR
+    message: os.system() runs a non-literal command through the shell.
+    metadata: {cwe: "CWE-78", confidence: HIGH, codeguardian_severity: CRITICAL, category_cg: injection,
+               title: OS command injection (os.system), fix: "Use subprocess.run with an argument list."}
+    patterns:
+      - pattern: os.system($X)
+      - pattern-not: os.system("...")
+
+  - id: eval-exec-dynamic
+    languages: [python]
+    severity: ERROR
+    message: eval()/exec() on a non-literal value executes arbitrary code.
+    metadata: {cwe: "CWE-95", confidence: HIGH, codeguardian_severity: CRITICAL, category_cg: injection,
+               title: Code injection via eval/exec, fix: "Use ast.literal_eval for data, or a safe parser."}
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: unsafe-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: yaml.load without SafeLoader can instantiate arbitrary Python objects.
+    metadata: {cwe: "CWE-502", confidence: HIGH, codeguardian_severity: MAJOR, category_cg: insecure-deserialization,
+               title: Unsafe YAML deserialisation, fix: "yaml.safe_load(data)"}
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+
+  - id: pickle-untrusted
+    languages: [python]
+    severity: ERROR
+    message: pickle.loads/load deserialises arbitrary objects and can execute code.
+    metadata: {cwe: "CWE-502", confidence: MEDIUM, codeguardian_severity: MAJOR, category_cg: insecure-deserialization,
+               title: Insecure deserialisation (pickle), fix: "Use json for untrusted data."}
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  - id: path-traversal-user-filename
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A file path is built from request input without normalisation and containment checks;
+      '../' sequences can read or write files outside the intended directory (path traversal).
+    metadata: {cwe: "CWE-22", owasp: "A01:2021 - Broken Access Control", confidence: MEDIUM, codeguardian_severity: MAJOR,
+               category_cg: unsafe-file-handling, title: Path traversal,
+               fix: "Resolve the path and verify it stays under the base directory (Path.resolve().is_relative_to(base))."}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              $NAME = request.$ATTR.get(...)
+              ...
+          - pattern-inside: |
+              $NAME = request.$ATTR[...]
+              ...
+          - pattern-inside: |
+              def $FUNC(..., $NAME, ...):
+                ...
+      - pattern-either:
+          - pattern: open(os.path.join($BASE, $NAME), ...)
+          - pattern: open($BASE + $NAME, ...)
+          - pattern: open(f"...{$NAME}...", ...)
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(file|name|path).*
+      - pattern-not-inside: |
+          if not $P.is_relative_to(...):
+            ...
+          ...
+
+  - id: weak-hash-for-password
+    languages: [python]
+    severity: ERROR
+    message: MD5/SHA-1 are broken and unsuitable for password hashing or integrity protection.
+    metadata: {cwe: "CWE-327", owasp: "A02:2021 - Cryptographic Failures", confidence: HIGH, codeguardian_severity: MAJOR,
+               category_cg: weak-cryptography, title: Weak cryptographic hash,
+               fix: "Use hashlib.scrypt / bcrypt / argon2 for passwords; SHA-256+ for integrity."}
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("sha1", ...)
+
+  - id: insecure-random-for-secret
+    languages: [python]
+    severity: WARNING
+    message: The random module is not cryptographically secure; do not use it for tokens or secrets.
+    metadata: {cwe: "CWE-338", confidence: MEDIUM, codeguardian_severity: MAJOR, category_cg: weak-cryptography,
+               title: Insecure randomness for security token, fix: "secrets.token_urlsafe(32)"}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              def $F(...):
+                ...
+      - metavariable-regex:
+          metavariable: $F
+          regex: (?i).*(token|secret|password|reset|session|otp|nonce).*
+      - pattern-either:
+          - pattern: random.random()
+          - pattern: random.randint(...)
+          - pattern: random.choice(...)
+          - pattern: random.getrandbits(...)
+
+  - id: tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is disabled (verify=False), enabling man-in-the-middle attacks.
+    metadata: {cwe: "CWE-295", confidence: HIGH, codeguardian_severity: MAJOR, category_cg: insecure-transport,
+               title: TLS verification disabled, fix: "Remove verify=False (or pass a CA bundle path)."}
+    pattern: requests.$M(..., verify=False, ...)
+
+  - id: open-redirect-unvalidated
+    languages: [python]
+    severity: WARNING
+    message: Redirect target comes from request input without validation (open redirect / insecure input validation).
+    metadata: {cwe: "CWE-601", owasp: "A01:2021 - Broken Access Control", confidence: MEDIUM, codeguardian_severity: MINOR,
+               category_cg: input-validation, title: Unvalidated redirect,
+               fix: "Allow only relative paths or an allow-list of hosts before redirecting."}
+    patterns:
+      - pattern-either:
+          - pattern: redirect(request.$ATTR.get(...))
+          - patterns:
+              - pattern-inside: |
+                  $U = request.$ATTR.get(...)
+                  ...
+              - pattern: redirect($U)
+
+  - id: unvalidated-int-from-request
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Numeric request input is used without range validation (e.g. as a quantity or limit), allowing negative or huge
+      values (insecure input validation).
+    metadata: {cwe: "CWE-20", owasp: "A04:2021 - Insecure Design", confidence: LOW, codeguardian_severity: MINOR,
+               category_cg: input-validation, title: Missing input range validation,
+               fix: "Validate bounds explicitly (e.g. 1 <= qty <= 100) or use a schema validator."}
+    patterns:
+      - pattern-inside: |
+          $V = int(request.$ATTR.get(...))
+          ...
+      - pattern-not-inside: |
+          $V = int(request.$ATTR.get(...))
+          ...
+          if <... $V ...>:
+            ...
+          ...
+      - pattern: $FN(..., $V, ...)
+
+  - id: flask-debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: Flask debug mode exposes the Werkzeug debugger (remote code execution) if reachable.
+    metadata: {cwe: "CWE-489", confidence: HIGH, codeguardian_severity: MAJOR, category_cg: security-misconfiguration,
+               title: Debug mode enabled, fix: "Never run with debug=True outside local development."}
+    pattern: $APP.run(..., debug=True, ...)

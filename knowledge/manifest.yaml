@@ -1,0 +1,16 @@
+# Knowledge sources for RAG. The seed documents below are concise summaries written for this
+# project (original text) with links to the authoritative sources. To index the official material,
+# download it under the source licence (OWASP: CC BY-SA 4.0; CWE: MITRE terms of use), place it in
+# this folder and add an entry; `codeguardian ingest` picks up .md, .txt, .html and CWE .xml files.
+sources:
+  - path: owasp/
+    title: OWASP Top 10 (2021) category summaries
+    url: https://owasp.org/Top10/
+    licence: summaries (original); official content CC BY-SA 4.0
+  - path: cwe/
+    title: CWE weakness summaries
+    url: https://cwe.mitre.org/
+    licence: summaries (original); official content per MITRE CWE terms of use
+  - path: internal/
+    title: CodeGuardian secure coding standard (approved internal document)
+    licence: internal

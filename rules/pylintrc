@@ -1,0 +1,29 @@
+# Platform pylint configuration. Passed with --rcfile; repository pylintrc / pyproject settings are ignored.
+[MAIN]
+load-plugins=
+init-hook=
+unsafe-load-any-extension=no
+persistent=no
+jobs=1
+
+[MESSAGES CONTROL]
+disable=all
+enable=undefined-variable,
+       used-before-assignment,
+       no-value-for-parameter,
+       unexpected-keyword-arg,
+       function-redefined,
+       unused-import,
+       unused-variable,
+       broad-exception-caught,
+       dangerous-default-value,
+       bare-except,
+       eval-used,
+       exec-used,
+       subprocess-run-check,
+       unspecified-encoding,
+       redefined-builtin
+
+[REPORTS]
+reports=no
+score=no

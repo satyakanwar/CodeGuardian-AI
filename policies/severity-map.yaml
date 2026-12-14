@@ -1,0 +1,43 @@
+# Deterministic mapping from analyser output to platform severity and category.
+# Order of precedence: rule_overrides > tool defaults.
+version: "2026.12.1"
+
+tools:
+  gitleaks:
+    default: { severity: CRITICAL, category: secrets, cwe: CWE-798 }
+  semgrep:
+    # our vendored rules carry metadata.codeguardian_severity; this is the fallback
+    by_tool_severity: { ERROR: MAJOR, WARNING: MINOR, INFO: INFORMATIONAL }
+    default_category: insecure-code
+  bandit:
+    by_tool_severity: { HIGH: MAJOR, MEDIUM: MINOR, LOW: INFORMATIONAL }
+    default_category: insecure-code
+  pip-audit:
+    # pip-audit reports no CVSS score; known-vulnerable dependencies default to MAJOR.
+    default: { severity: MAJOR, category: vulnerable-dependency, cwe: CWE-1395 }
+  ruff:
+    default: { severity: INFORMATIONAL, category: code-quality }
+  pylint:
+    by_tool_severity: { error: MINOR, fatal: MINOR, warning: INFORMATIONAL, refactor: INFORMATIONAL, convention: INFORMATIONAL }
+    default_category: code-quality
+
+rule_overrides:
+  # bandit
+  B608: { severity: MAJOR, category: injection, cwe: CWE-89 }       # SQL built from strings
+  B602: { severity: MAJOR, category: injection, cwe: CWE-78 }       # subprocess shell=True
+  B605: { severity: MAJOR, category: injection, cwe: CWE-78 }       # os.system
+  B307: { severity: MAJOR, category: injection, cwe: CWE-95 }       # eval
+  B301: { severity: MAJOR, category: insecure-deserialization, cwe: CWE-502 }
+  B506: { severity: MAJOR, category: insecure-deserialization, cwe: CWE-502 }   # yaml.load
+  B324: { severity: MAJOR, category: weak-cryptography, cwe: CWE-327 }
+  B303: { severity: MAJOR, category: weak-cryptography, cwe: CWE-327 }
+  B311: { severity: MINOR, category: weak-cryptography, cwe: CWE-330 }
+  B105: { severity: MINOR, category: secrets, cwe: CWE-259 }
+  B106: { severity: MINOR, category: secrets, cwe: CWE-259 }
+  B306: { severity: MINOR, category: unsafe-file-handling, cwe: CWE-377 }
+  B501: { severity: MAJOR, category: insecure-transport, cwe: CWE-295 }
+  B201: { severity: MAJOR, category: security-misconfiguration, cwe: CWE-94 }
+  B104: { severity: MINOR, category: security-misconfiguration, cwe: CWE-605 }
+  # ruff (pyflakes) - real bugs rather than style
+  F821: { severity: MINOR, category: bug }
+  F811: { severity: INFORMATIONAL, category: bug }

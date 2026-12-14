@@ -1,0 +1,12 @@
+A) Full scan of a branch (in the browser)
+Click Start New Scan.
+URL: file:///C:/Users/Administrator/Desktop/training/day27/codeguardian-ai/codeguardian-ai/.data/demo-repos/demo-shop
+Branch: main, feature/quick-fixes, feature/safe-change or feature/env-fallback
+Start it. You get the findings and a report, but no pass/block decision.
+
+C / M / M is the number of open findings at each severity: Critical / Major / Minor.
+
+Letter	Severity	Meaning
+C (red)	Critical	Severe and directly exploitable, e.g. a hard-coded password or SQL injection
+M (orange)	Major	Serious but needs some conditions to exploit, e.g. a vulnerable library version
+M (amber)	Minor	Low risk or a code-quality issue

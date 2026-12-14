@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "prefix": { "value": "cgai" },
+    "deployApps": { "value": false },
+    "imageTag": { "value": "latest" },
+    "chatModelName": { "value": "gpt-4o" },
+    "chatModelVersion": { "value": "2024-11-20" },
+    "entraApiAudience": { "value": "api://codeguardian-api" },
+    "githubAppId": { "value": "" }
+  }
+}

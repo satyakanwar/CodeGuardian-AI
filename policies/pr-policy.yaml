@@ -1,0 +1,29 @@
+# CodeGuardian PR security policy. Evaluated by deterministic Python (codeguardian.policy.engine).
+# Changing this file changes gate behaviour; agent prompts are never involved.
+policy_version: "2026.12.1"
+
+severity_actions:
+  CRITICAL: BLOCK
+  MAJOR: BLOCK
+  MINOR: WARN
+  INFORMATIONAL: PASS
+
+# Any of these conditions produce BLOCK regardless of findings (fail closed).
+fail_closed:
+  - scan_incomplete
+  - validation_failed
+  - report_invalid
+  - required_result_missing
+  - disputed_blocking_finding_unresolved
+
+# GitHub check conclusion used when only MINOR findings exist: "neutral" or "success".
+warning_conclusion: neutral
+
+# Findings counted for blocking: confirmed, uncertain and disputed ones. FALSE_POSITIVE findings
+# are excluded only when the dismissal is backed by a failed deterministic evidence check or a human.
+count_uncertain_as_blocking: true
+
+override:
+  allowed_roles: [security_admin]
+  reason_min_length: 20
+  self_approval_allowed: false

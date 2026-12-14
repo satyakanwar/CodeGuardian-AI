@@ -1,0 +1,29 @@
+{
+  "description": "Ground truth for the controlled test set. A reported finding matches an expected one when the file is the same, the start line is within +/-2 lines and the CWE is in the accepted list. Only findings of severity MINOR or higher are evaluated.",
+  "vulnerable-repo": [
+    {"id": "secret-aws-key", "file": "app/config.py", "line": 7, "cwes": ["CWE-798", "CWE-259"]},
+    {"id": "secret-aws-secret", "file": "app/config.py", "line": 8, "cwes": ["CWE-798", "CWE-259"]},
+    {"id": "secret-db-password", "file": "app/config.py", "line": 9, "cwes": ["CWE-798", "CWE-259"]},
+    {"id": "sqli-fstring", "file": "app/db.py", "line": 15, "cwes": ["CWE-89"]},
+    {"id": "sqli-concat", "file": "app/db.py", "line": 22, "cwes": ["CWE-89"]},
+    {"id": "path-traversal", "file": "app/files.py", "line": 13, "cwes": ["CWE-22"]},
+    {"id": "insecure-tempfile", "file": "app/files.py", "line": 17, "cwes": ["CWE-377"]},
+    {"id": "weak-hash", "file": "app/crypto_utils.py", "line": 9, "cwes": ["CWE-327", "CWE-328", "CWE-916"]},
+    {"id": "weak-random", "file": "app/crypto_utils.py", "line": 14, "cwes": ["CWE-338", "CWE-330"]},
+    {"id": "command-injection", "file": "app/handlers.py", "line": 18, "cwes": ["CWE-78"]},
+    {"id": "eval-injection", "file": "app/handlers.py", "line": 24, "cwes": ["CWE-95", "CWE-94", "CWE-78"]},
+    {"id": "unsafe-yaml", "file": "app/handlers.py", "line": 29, "cwes": ["CWE-502", "CWE-20"]},
+    {"id": "pickle", "file": "app/handlers.py", "line": 35, "cwes": ["CWE-502"]},
+    {"id": "open-redirect", "file": "app/handlers.py", "line": 41, "cwes": ["CWE-601"]},
+    {"id": "input-validation", "file": "app/handlers.py", "line": 47, "cwes": ["CWE-20", "CWE-1284"]},
+    {"id": "tls-disabled", "file": "app/handlers.py", "line": 60, "cwes": ["CWE-295"]},
+    {"id": "debug-enabled", "file": "app/handlers.py", "line": 64, "cwes": ["CWE-489", "CWE-94"]},
+    {"id": "dep-flask", "file": "requirements.txt", "line": 1, "cwes": ["CWE-1395"]},
+    {"id": "dep-requests", "file": "requirements.txt", "line": 2, "cwes": ["CWE-1395"]},
+    {"id": "dep-pyyaml", "file": "requirements.txt", "line": 3, "cwes": ["CWE-1395"]},
+    {"id": "dep-jinja2", "file": "requirements.txt", "line": 4, "cwes": ["CWE-1395"]}
+  ],
+  "secure-repo": [],
+  "pr_decisions": {"vulnerable-repo": "BLOCK", "secure-repo": "PASS"},
+  "notes": "pip-audit results depend on the live advisory database; the secure sample's pins may need bumping when new advisories are published."
+}

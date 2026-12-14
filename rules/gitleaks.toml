@@ -1,0 +1,14 @@
+# Platform Gitleaks configuration. Passed explicitly so a repository's .gitleaks.toml cannot
+# weaken detection. Extends the built-in default ruleset.
+title = "CodeGuardian gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "codeguardian-generic-password-assignment"
+description = "Hardcoded password assigned in source"
+regex = '''(?i)\b(?:password|passwd|pwd|db_pass(?:word)?)\s*=\s*["']([^"'\s]{8,})["']'''
+secretGroup = 1
+entropy = 2.5
+keywords = ["password", "passwd", "pwd", "db_pass"]
