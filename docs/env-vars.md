@@ -36,13 +36,15 @@ Every setting is read from the environment (or `.env` locally). Names are case-i
 | `COSMOS_KEY` | (secret) |  |
 | `COSMOS_DATABASE` | codeguardian |  |
 | `AZURE_STORAGE_ACCOUNT_URL` |  |  |
-| `AZURE_STORAGE_CONNECTION_STRING` | (secret) |  |
+| `AZURE_STORAGE_CONNECTION_STRING` | (secret) | Key-based access, e.g. for local use |
+| `BLOB_MODE` |  | Empty = follow `CG_ADAPTER_MODE`; `azure` = Blob Storage with local databases |
 | `REPORTS_CONTAINER` | reports |  |
 | `ARTIFACTS_CONTAINER` | artifacts |  |
 | `SERVICEBUS_NAMESPACE` |  |  |
 | `SERVICEBUS_CONNECTION_STRING` | (secret) |  |
 | `SERVICEBUS_SCAN_QUEUE` | scan-jobs |  |
-| `GITHUB_MODE` | mock | `mock` = local mock GitHub |
+| `GITHUB_MODE` | mock | `mock` = local mock GitHub; `app` = real GitHub App (demo repos stay on the mock) |
+| `PUBLIC_APP_URL` |  | Absolute app URL for check "Details" links |
 | `GITHUB_APP_ID` |  |  |
 | `GITHUB_APP_PRIVATE_KEY_PATH` |  |  |
 | `GITHUB_APP_PRIVATE_KEY` | (secret) |  |
@@ -88,7 +90,8 @@ Every setting is read from the environment (or `.env` locally). Names are case-i
 | `PR_POLICY_FILE` | (repo-relative) |  |
 | `SEVERITY_MAP_FILE` | (repo-relative) |  |
 | `RULES_DIR` | (repo-relative) |  |
-| `APPLICATIONINSIGHTS_CONNECTION_STRING` |  |  |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` |  | Azure Container Apps only; empty on the VM |
+| `METRICS_ENABLED` | true | `GET /metrics` on every service (docs/monitoring.md) |
 | `REPORT_VALIDATOR_ENGINE` | local | `foundry` = planned integration |
 | `FOUNDRY_PROJECT_ENDPOINT` |  |  |
 | `FOUNDRY_AGENT_ID` |  |  |
@@ -96,3 +99,16 @@ Every setting is read from the environment (or `.env` locally). Names are case-i
 | `PORT` / `HOST` | per service | listen address for `codeguardian serve` |
 | `RABBITMQ_PASSWORD` | | Docker Compose broker account |
 | `VITE_API_BASE_URL`, `VITE_AUTH_MODE`, `VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_TENANT_ID`, `VITE_ENTRA_API_SCOPE` | | frontend build-time values (public) |
+
+## VM deployment and monitoring (Docker Compose only)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CG_DOMAIN`, `CG_ACME_EMAIL` | | production overlay: HTTPS host name and Let's Encrypt e-mail (required there) |
+| `CG_IMAGE_PREFIX`, `CG_IMAGE_TAG` | `codeguardian`, `local` | image names; CI/CD uses `ghcr.io/<owner>/codeguardian` and the commit SHA |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin`, (required) | Grafana login; the password is applied on Grafana's first start |
+| `GRAFANA_ROOT_URL` | `http://localhost:3000/` | local only; production uses `https://<CG_DOMAIN>/grafana/` |
+| `GRAFANA_ALLOWED_CIDRS` | all | source ranges allowed to open `/grafana` through Caddy |
+| `PROMETHEUS_RETENTION_TIME`, `PROMETHEUS_RETENTION_SIZE` | `15d`, `5GB` | Prometheus data retention |
+| `PROMETHEUS_IMAGE`, `GRAFANA_IMAGE`, `NODE_EXPORTER_IMAGE`, `CADVISOR_IMAGE` | pinned in docker-compose.yml | override an image tag without editing files |
+

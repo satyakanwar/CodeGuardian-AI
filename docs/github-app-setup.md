@@ -23,7 +23,7 @@ review comments and COMMENT / REQUEST_CHANGES reviews. Clone tokens are minted s
 ## 3. Install the App
 Install it on the repositories to protect. The installation ID is discovered automatically per repository.
 
-For local development, expose the API with a tunnel (for example `devtunnel host -p 8000`, `ngrok http 8000` or smee.io) and use that URL as the webhook URL.
+For local development, expose the API (port 8000) with a tunnel and use `https://<tunnel>/webhooks/github` as the webhook URL: VS Code **Ports** (Public), `cloudflared tunnel --url http://localhost:8000` or `ngrok http 8000`. Do not use smee.io: it re-serialises the JSON body, so the signature check fails. Step-by-step: `docs/real-github-and-blob.md`.
 
 ## 4. Make the check required (this is what blocks merges)
 A failing check only blocks merging once it is **required**:

@@ -428,6 +428,8 @@ platformdirs==4.14.10
     # via
     #   pip-audit
     #   pylint
+prometheus-client==0.27.0
+    # via codeguardian (pyproject.toml)
 propcache==0.5.4
     # via
     #   aiohttp

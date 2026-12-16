@@ -47,15 +47,22 @@ def get_blob_store(owner: str | None = None) -> BlobStore:
     return _blobs(owner or get_settings().db_owner)
 
 
+def blob_mode() -> str:
+    s = get_settings()
+    return s.blob_mode or s.adapter_mode
+
+
 @lru_cache
 def _blobs(owner: str) -> BlobStore:
     s = get_settings()
-    if s.adapter_mode == "azure":
-        from codeguardian.storage.azure import AzureBlobStore
-
-        return AzureBlobStore(s.azure_storage_account_url, s.azure_storage_connection_string, s.azure_client_id, owner)
     from codeguardian.storage.local import LocalBlobStore
 
+    if blob_mode() == "azure":
+        from codeguardian.storage.azure import AzureBlobStore, FallbackBlobStore
+
+        azure = AzureBlobStore(s.azure_storage_account_url, s.azure_storage_connection_string, s.azure_client_id, owner)
+        # files written before the switch (cg-blob://...) stay readable from disk
+        return FallbackBlobStore(azure, LocalBlobStore(s.blob_dir, owner))
     return LocalBlobStore(s.blob_dir, owner)
 
 

@@ -16,7 +16,7 @@ from codeguardian.services.mcp_github.github_app import MockGitHubBackend
 from codeguardian.storage import get_store
 
 pytestmark = [pytest.mark.e2e, pytest.mark.tools]
-TERMINAL = {"COMPLETED", "FAILED", "SUPERSEDED"}
+TERMINAL = {"COMPLETED", "FAILED", "SUPERSEDED", "CANCELLED"}
 
 
 def token(api, role, user=None):
@@ -262,3 +262,92 @@ async def test_pr_test_command_scans_any_branch(stack, demo):
     assert s2["workflow_status"] == "COMPLETED" and s2["decision"] == "BLOCK"
     with pytest.raises(SystemExit, match="Branches"):
         await _pr_test("demo-shop", "feature/does-not-exist", "main", None, api)
+
+
+async def test_cancel_a_paused_pr_scan_blocks_and_stays_cancelled(stack, demo):
+    """A security admin cancels a PR scan that is waiting for human review: it ends CANCELLED and the PR is blocked."""
+    api = stack.url("gateway")
+    admin = token(api, "security_admin", "sec-admin")
+    dev = token(api, "developer")
+    await MockGitHubBackend.register_pull_request(demo["full_name"], 31, demo["disputed_sha"], demo["base_sha"], "demo-dev",
+                                                  demo["disputed_changed_files"])
+    r = webhook(api, demo, 31, demo["disputed_sha"], demo["base_sha"])
+    scan = wait_scan(api, admin, r.json()["scan_id"], until=TERMINAL | {"AWAITING_APPROVAL"})
+    assert scan["workflow_status"] == "AWAITING_APPROVAL", scan["error_messages"]
+    assert httpx.post(f"{api}/api/v1/scans/{scan['id']}/cancel", json={"reason": "not needed"}, headers=dev).status_code == 403
+    res = httpx.post(f"{api}/api/v1/scans/{scan['id']}/cancel", json={"reason": "Duplicate run, cancelling"}, headers=admin)
+    assert res.status_code == 200, res.text
+    deadline = time.time() + 60
+    while time.time() < deadline:  # the orchestrator replaces the "action required" check with a blocking one
+        runs = [c for c in await mock_check_runs(demo["full_name"]) if c.get("external_id") == scan["id"]]
+        if runs and all(r["conclusion"] != "action_required" for r in runs):
+            break
+        time.sleep(1)
+    mine = [r for r in runs if r.get("external_id") == scan["id"]]
+    assert [r["conclusion"] for r in mine] == ["failure"], mine  # the open check was updated, not duplicated
+    final = httpx.get(f"{api}/api/v1/scans/{scan['id']}", headers=admin).json()
+    assert final["workflow_status"] == "CANCELLED" and final["decision"] == "BLOCK"
+    assert httpx.post(f"{api}/api/v1/scans/{scan['id']}/approval", json={"decisions": {"x": "CONFIRM"}, "reason": "too late now"},
+                      headers=admin).status_code == 409
+    wait_audit(api, admin, scan["id"], {"scan_cancelled"})
+
+
+async def test_cancel_a_running_full_scan_stops_it(stack, demo):
+    api = stack.url("gateway")
+    admin = token(api, "security_admin", "sec-admin")
+    r = httpx.post(f"{api}/api/v1/scans", json={"repository_url": demo["url"], "branch": "feature/quick-fixes", "scan_type": "FULL"},
+                   headers=admin)
+    assert r.status_code in (200, 201, 202), r.text
+    sid = r.json().get("scan_id") or r.json()["id"]
+    res = httpx.post(f"{api}/api/v1/scans/{sid}/cancel", json={"reason": "Started by mistake"}, headers=admin)
+    assert res.status_code == 200, res.text
+    time.sleep(8)  # longer than the orchestrator's cancel check; whatever it was doing, the status must not change
+    final = httpx.get(f"{api}/api/v1/scans/{sid}", headers=admin).json()
+    assert final["workflow_status"] == "CANCELLED", final
+    assert httpx.post(f"{api}/api/v1/scans/{sid}/cancel", json={"reason": "second time"}, headers=admin).status_code == 409
+
+
+def _metric(text: str, name: str, **labels) -> float:
+    """Sum of the samples of `name` whose labels include `labels` (Prometheus text format)."""
+    from prometheus_client.parser import text_string_to_metric_families
+
+    total = 0.0
+    for family in text_string_to_metric_families(text):
+        for s in family.samples:
+            if s.name == name and all(s.labels.get(k) == v for k, v in labels.items()):
+                total += s.value
+    return total
+
+
+async def test_metrics_reflect_the_real_scans(stack, demo):
+    """Runs last in this module: every service exposes /metrics, and the counters reflect the scans above
+    (successes, the fail-closed scan with the analysis server down, retries and PR decisions)."""
+    for svc in stack.ports:
+        r = httpx.get(stack.url(svc) + "/metrics", timeout=10)
+        assert r.status_code == 200 and "codeguardian_service_info" in r.text, svc
+        # /metrics is not reachable through a reverse proxy, and never needs a token
+        assert httpx.get(stack.url(svc) + "/metrics", headers={"X-Forwarded-For": "198.51.100.7"}).status_code == 404
+
+    orch = httpx.get(stack.url("orchestrator") + "/metrics").text
+    assert _metric(orch, "codeguardian_orchestrator_agent_calls_total", agent="scanner", outcome="success") > 0
+    assert _metric(orch, "codeguardian_scans_finished_total", status="COMPLETED") > 0
+    assert _metric(orch, "codeguardian_scans_finished_total", status="FAILED") >= 1     # analysis server was down
+    assert _metric(orch, "codeguardian_pr_decisions_total", decision="BLOCK") >= 1
+    assert (_metric(orch, "codeguardian_pr_decisions_total", decision="APPROVE")
+            + _metric(orch, "codeguardian_pr_decisions_total", decision="APPROVE_WITH_WARNING")) >= 1
+    assert _metric(orch, "codeguardian_orchestrator_active_scans") == 0
+
+    scanner = httpx.get(stack.url("scanner") + "/metrics").text
+    assert _metric(scanner, "codeguardian_agent_executions_total", agent="scanner", outcome="success") > 0
+    assert _metric(scanner, "codeguardian_agent_executions_total", agent="scanner", outcome="failure") >= 1
+    assert _metric(scanner, "codeguardian_agent_failures_total", agent="scanner") >= 1
+    assert _metric(scanner, "codeguardian_mcp_tool_calls_total", server="mcp-analysis", outcome="transport_error") >= 1
+    assert _metric(scanner, "codeguardian_agent_execution_duration_seconds_count", agent="scanner") > 0
+
+    validator = httpx.get(stack.url("validator") + "/metrics").text
+    assert _metric(validator, "codeguardian_findings_validated_total") > 0
+    assert _metric(validator, "codeguardian_llm_requests_total") == 0  # mock LLM: no model calls, no LLM metrics
+
+    gw = httpx.get(stack.url("gateway") + "/metrics").text
+    assert _metric(gw, "codeguardian_http_requests_total", route="/api/v1/scans/{scan_id}", method="GET") > 0
+    assert 'scan_id="' not in gw  # IDs never become label values

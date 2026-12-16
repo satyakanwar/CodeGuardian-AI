@@ -1,0 +1,14 @@
+# Provisioned on every Grafana start (read-only in the UI). The dashboards reference uid "prometheus".
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s          # = scrape_interval, so $__rate_interval is at least 4 scrapes
+      prometheusType: Prometheus

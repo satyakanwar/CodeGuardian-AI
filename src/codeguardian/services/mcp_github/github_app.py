@@ -113,7 +113,7 @@ class GitHubAppBackend(GitHubBackend):
     async def create_check_run(self, repo, head_sha, name, external_id, details_url):
         body = {"name": name, "head_sha": head_sha, "status": "in_progress", "external_id": external_id,
                 "started_at": utcnow().isoformat()}
-        if details_url:
+        if details_url and details_url.startswith(("https://", "http://")):  # GitHub rejects relative links
             body["details_url"] = details_url
         r = await self._request("POST", f"/repos/{repo}/check-runs", await self._installation_token(repo), json=body)
         return {"id": r.json()["id"], "html_url": r.json().get("html_url")}
@@ -142,6 +142,25 @@ class GitHubAppBackend(GitHubBackend):
 
     async def create_read_token(self, repo):
         return await self._installation_token(repo, {"contents": "read", "metadata": "read"})
+
+    async def diagnose(self, repo: str | None = None) -> dict:
+        """For `codeguardian check-github`: proves the App ID and key, shows permissions and events, and checks
+        the App is installed on `repo`. Never returns a token or key."""
+        app = (await self._request("GET", "/app", self._app_jwt())).json()
+        need = {"checks": "write", "pull_requests": "write", "contents": "read", "metadata": "read"}
+        have = app.get("permissions") or {}
+        missing = [f"{k}: {v}" for k, v in need.items() if not (have.get(k) == v or (v == "read" and have.get(k) == "write"))]
+        out: dict[str, Any] = {"app": app.get("slug"), "app_id": app.get("id"), "permissions": have,
+                               "missing_permissions": missing, "events": app.get("events") or [],
+                               "pull_request_events": "pull_request" in (app.get("events") or [])}
+        if repo:
+            try:
+                await self._installation_token(repo, {"contents": "read", "metadata": "read"})
+                out["installed_on_repo"] = repo
+            except GitHubError as exc:
+                out["installed_on_repo"] = None
+                out["install_error"] = str(exc)[:300]
+        return out
 
 
 class MockGitHubBackend(GitHubBackend):
@@ -210,5 +229,9 @@ class MockGitHubBackend(GitHubBackend):
         return None
 
 
-def get_backend(s: Settings) -> GitHubBackend:
-    return GitHubAppBackend(s) if s.github_mode == "app" else MockGitHubBackend()
+def get_backend(s: Settings, repository: str | None = None) -> GitHubBackend:
+    """Real GitHub in app mode. The local demo repositories ("demo/...", only when local repos are allowed)
+    always use the mock, so seed-demo and pr-test keep working next to real pull requests."""
+    if s.github_mode == "app" and not (s.allow_local_repos and (repository or "").startswith("demo/")):
+        return GitHubAppBackend(s)
+    return MockGitHubBackend()

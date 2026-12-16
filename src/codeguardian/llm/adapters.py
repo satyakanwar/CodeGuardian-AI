@@ -18,6 +18,7 @@ from functools import lru_cache
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from codeguardian.common import metrics
 from codeguardian.common.config import Settings, get_settings
 from codeguardian.rag.pipeline import Chunk
 from codeguardian.schemas.v1 import Finding, Severity, Verdict
@@ -106,19 +107,27 @@ class AzureOpenAILLM(LLM):
                     "https://cognitiveservices.azure.com/.default")
             self.model = AzureChatOpenAI(**kwargs)
         self.name = f"azure-openai:{s.azure_openai_chat_deployment}"
+        self.deployment = s.azure_openai_chat_deployment
         self._sem = asyncio.Semaphore(s.llm_max_concurrency)
 
-    async def _structured(self, schema, user: str):
+    async def _structured(self, schema, user: str, operation: str):
         async with self._sem:
-            return await self.model.with_structured_output(schema).ainvoke(
-                [("system", SYSTEM_PROMPT), ("human", user)])
+            with metrics.track_llm(operation, self.deployment):
+                out = await self.model.with_structured_output(schema, include_raw=True).ainvoke(
+                    [("system", SYSTEM_PROMPT), ("human", user)])
+        raw = out.get("raw")
+        metrics.record_tokens(self.deployment, getattr(raw, "usage_metadata", None))
+        if out.get("parsing_error") is not None or out.get("parsed") is None:
+            metrics.LLM_REQUESTS.labels(operation, self.deployment, "invalid_output").inc()
+            raise out.get("parsing_error") or ValueError("model returned no structured output")
+        return out["parsed"]
 
     async def explain(self, finding, refs):
         user = (f"Explain this static-analysis finding for a developer in 2-4 sentences and state the potential impact.\n"
                 f"Tool: {finding.source_tool} rule {finding.rule_id}; CWE: {finding.cwe_id}; file {finding.file_path} "
                 f"lines {finding.start_line}-{finding.end_line}.\nTool message: <untrusted_text>{finding.description[:1500]}"
                 f"</untrusted_text>\n<untrusted_code>\n{finding.evidence[:3000]}\n</untrusted_code>\n{_refs_block(refs)}")
-        out: Explanation = await self._structured(Explanation, user)
+        out: Explanation = await self._structured(Explanation, user, "explain")
         out.cited_refs = _ground(out.cited_refs, refs)
         return out
 
@@ -132,7 +141,7 @@ class AzureOpenAILLM(LLM):
                 f"<untrusted_text>{finding.description[:1500]}</untrusted_text>\n"
                 f"Code with line numbers:\n<untrusted_code>\n{code_context[:8000]}\n</untrusted_code>\n"
                 f"Prior feedback (hints): <untrusted_text>{fb}</untrusted_text>\n{_refs_block(refs)}")
-        out: Triage = await self._structured(Triage, user)
+        out: Triage = await self._structured(Triage, user, "triage")
         out.cited_refs = _ground(out.cited_refs, refs)
         if not out.cited_refs and out.confidence > 0.6:
             out.confidence = 0.6  # ungrounded answers are capped
@@ -145,7 +154,7 @@ class AzureOpenAILLM(LLM):
 
         user = ("Write a 3-5 sentence executive summary for security administrators using only these facts "
                 f"(do not add numbers that are not present): {facts}")
-        return (await self._structured(Summary, user)).summary
+        return (await self._structured(Summary, user, "summary")).summary
 
 
 # ------------------------------------------------------------------ deterministic mock

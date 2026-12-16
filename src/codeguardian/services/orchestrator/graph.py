@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from codeguardian.a2a_support import A2AAgentClient, A2ACallError, make_task
+from codeguardian.common import metrics
 from codeguardian.common.config import get_settings
 from codeguardian.common.logging import correlation_id_var, scan_id_var
 from codeguardian.mcp_support import McpToolClient, ToolCallError
@@ -115,9 +116,15 @@ async def call_agent(state: ScanState, stage: str, agent: str, operation: str, p
             status = result.status
         except TimeoutError:
             result, retryable, error, status = None, True, f"{agent} timed out", TaskStatus.FAILED
+            outcome = "timeout"
         except A2ACallError as e:
             result, retryable, error, status = None, e.retryable, str(e), TaskStatus.FAILED
+            outcome = "transport_error" if e.retryable else "protocol_error"
+        else:
+            outcome = "success" if status == TaskStatus.COMPLETED else "agent_error"
         finished = utcnow()
+        metrics.AGENT_CALLS.labels(agent, operation, outcome).inc()
+        metrics.AGENT_CALL_DURATION.labels(agent, operation).observe((finished - started).total_seconds())
         await db.record_agent_run(AgentRun(scan_id=state["scan_id"], task_id=task.task_id, agent_name=agent,
                                            operation=operation, status=status, attempt=attempt, started_at=started,
                                            finished_at=finished, duration_ms=int((finished - started).total_seconds() * 1000),
@@ -128,6 +135,7 @@ async def call_agent(state: ScanState, stage: str, agent: str, operation: str, p
         log.warning("stage %s attempt %d failed: %s", stage, attempt, last_error)
         if not retryable or attempt > s.max_retries:
             break
+        metrics.AGENT_RETRIES.labels(agent, operation).inc()
         await asyncio.sleep(s.retry_backoff_seconds * (2 ** (attempt - 1)) + random.uniform(0, 0.25))  # noqa: S311
     raise StageFailed(f"{stage}: {last_error}")
 
@@ -136,9 +144,16 @@ def _fail(stage: str, e: Exception) -> dict:
     return {"failed_stage": stage, "error_messages": [str(e)[:1000]]}
 
 
+def _details_url(scan_id: str) -> str | None:
+    """GitHub only accepts absolute links; without PUBLIC_APP_URL the check simply has no Details link."""
+    base = get_settings().public_app_url.rstrip("/")
+    return f"{base}/scans/{scan_id}" if base.startswith(("https://", "http://")) else None
+
+
 async def _superseded(state: ScanState) -> bool:
+    """True when the scan was stopped from outside: superseded by a newer commit, or cancelled by a person."""
     scan = await db.load_scan(state["scan_id"])
-    return scan.workflow_status == WorkflowStatus.SUPERSEDED
+    return scan.workflow_status.stopped
 
 
 # ------------------------------------------------------------------ nodes
@@ -147,7 +162,7 @@ async def intake(state: ScanState) -> dict:
     scan = await db.load_scan(state["scan_id"])
     correlation_id_var.set(scan.correlation_id)
     scan_id_var.set(scan.id)
-    if scan.workflow_status == WorkflowStatus.SUPERSEDED:
+    if scan.workflow_status.stopped:
         return {"superseded": True}
     timeout = s.pr_scan_timeout_seconds if scan.scan_type == ScanType.PR else s.scan_timeout_seconds
     update: dict[str, Any] = {"deadline": (utcnow() + timedelta(seconds=timeout)).isoformat(), "retry_count": {},
@@ -308,7 +323,7 @@ async def validate_report(state: ScanState) -> dict:
 def _gate_common(state: ScanState) -> dict:
     return {"repository_name": state["repository_name"], "pr_number": state["pr_number"], "head_sha": state["commit_sha"],
             "check_run_id": state.get("check_run_id"), "changed_files": state.get("changed_files") or [],
-            "pr_author": state.get("pr_author"), "details_url": f"/scans/{state['scan_id']}"}
+            "pr_author": state.get("pr_author"), "details_url": _details_url(state["scan_id"])}
 
 
 async def pr_gate(state: ScanState) -> dict:
@@ -327,6 +342,8 @@ async def pr_gate(state: ScanState) -> dict:
 
 
 async def _persist_review(state: ScanState, review: dict | None) -> None:
+    if review and review.get("decision") in Decision.__members__:  # bounded label: the Decision enum
+        metrics.PR_DECISIONS.labels(review["decision"]).inc()
     if review:
         await db.record_pr_review(review)
         await db.audit(AuditEvent(actor="pr-gate", action="pr_decision", target_type="pull_request",
@@ -380,6 +397,30 @@ async def fail_closed(state: ScanState) -> dict:
     await db.finish_repository(scan, {})
     await _cleanup(state)
     return {"workflow_status": WorkflowStatus.FAILED.value}
+
+
+async def finalize_cancelled(state: ScanState) -> None:
+    """A person cancelled the scan. Fail closed: a cancelled PR scan publishes a BLOCK check, never a pass.
+    The CANCELLED status set by the scan service is kept (the scan service refuses to overwrite it)."""
+    scan = await db.load_scan(state["scan_id"])
+    state = {**state, "check_run_id": state.get("check_run_id") or scan.check_run_id}  # update the open check, not a new one
+    reason = (scan.error_messages or ["cancelled"])[-1]
+    review = None
+    if scan.scan_type == ScanType.PR and state.get("commit_sha") and state.get("repository_name"):
+        try:
+            res = await call_agent({**state, "deadline": (utcnow() + timedelta(minutes=5)).isoformat()}, "pr_gate", "pr-gate",
+                                   "decide", {**_gate_common(state), "scan_completed": False, "validation_completed": False,
+                                              "report_validation_status": None, "validated_findings": None,
+                                              "stage_errors": [reason]}, track=False)
+            review = res["review"]
+        except StageFailed as e:
+            log.warning("could not publish the cancelled check for %s: %s", state["scan_id"], e)  # check stays blocking
+    else:
+        log.info("scan %s cancelled (%s): no PR check to update", state["scan_id"], scan.scan_type)
+    await _persist_review(state, review)
+    if scan.scan_type == ScanType.PR:
+        await db.update_scan(state["scan_id"], decision=Decision.BLOCK)
+    await _cleanup(state)
 
 
 async def _cleanup(state: ScanState) -> None:

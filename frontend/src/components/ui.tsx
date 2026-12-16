@@ -19,7 +19,7 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
 const STATUS: Record<string, string> = {
   QUEUED: "bg-slate-100 text-slate-700", RUNNING: "bg-blue-100 text-blue-800",
   AWAITING_APPROVAL: "bg-violet-100 text-violet-800", COMPLETED: "bg-emerald-100 text-emerald-800",
-  FAILED: "bg-red-100 text-red-800", SUPERSEDED: "bg-slate-100 text-slate-500",
+  FAILED: "bg-red-100 text-red-800", SUPERSEDED: "bg-slate-100 text-slate-500", CANCELLED: "bg-orange-100 text-orange-800",
   OK: "bg-emerald-100 text-emerald-800", PENDING: "bg-slate-100 text-slate-600", SKIPPED: "bg-slate-100 text-slate-500",
 };
 export function StatusBadge({ status }: { status: WorkflowStatus | string }) {

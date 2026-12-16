@@ -1,8 +1,10 @@
 """MCP plumbing: authenticated Streamable-HTTP servers with per-tool caller allowlists, and a client."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 from mcp import ClientSession
@@ -10,7 +12,9 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.server.fastmcp import Context, FastMCP
 from starlette.applications import Starlette
 
+from codeguardian.common import metrics
 from codeguardian.common.auth import issue_service_token
+from codeguardian.common.config import get_settings
 from codeguardian.common.logging import correlation_id_var, scan_id_var
 from codeguardian.common.service_app import ReadinessCheck, ServiceAuthMiddleware, health_routes
 
@@ -22,9 +26,26 @@ class ToolPermissionError(Exception):
 
 
 class ToolCallError(Exception):
+    """The tool ran and reported an error (e.g. file not found)."""
+
     def __init__(self, tool: str, message: str):
         super().__init__(f"{tool}: {message}")
         self.tool = tool
+
+
+class McpTransportError(Exception):
+    """The MCP server could not be reached or the connection failed: the tool's answer is unknown."""
+
+    def __init__(self, url: str, tool: str, cause: BaseException):
+        super().__init__(f"{tool} at {url}: {root_cause(cause)}")
+        self.tool = tool
+
+
+def root_cause(exc: BaseException) -> str:
+    """Readable cause; anyio wraps connection failures in (nested) ExceptionGroups."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return f"{type(exc).__name__}: {exc}"[:300]
 
 
 def caller_of(ctx: Context) -> str:
@@ -62,7 +83,33 @@ class McpToolClient:
         self.caller = caller
         self.timeout = timeout
 
-    async def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def call(self, tool: str, arguments: dict[str, Any], attempts: int = 3) -> dict[str, Any]:
+        """Transient connection failures are retried with backoff; tool errors are not."""
+        me = get_settings().service_name
+        tool_label = tool[:60] if tool.replace("_", "").isalnum() else "invalid"
+        for attempt in range(1, attempts + 1):
+            started = time.perf_counter()
+            try:
+                result = await self._call_once(tool, arguments)
+            except ToolCallError:
+                self._observe(me, tool_label, "tool_error", started)
+                raise
+            except Exception as exc:  # connection refused/reset, timeouts, ExceptionGroup from the transport
+                self._observe(me, tool_label, "transport_error", started)
+                if attempt == attempts:
+                    raise McpTransportError(self.url, tool, exc) from exc
+                metrics.MCP_RETRIES.labels(me, self.audience, tool_label).inc()
+                await asyncio.sleep(0.5 * 2 ** (attempt - 1))
+            else:
+                self._observe(me, tool_label, "success", started)
+                return result
+        raise AssertionError("unreachable")
+
+    def _observe(self, me: str, tool: str, outcome: str, started: float) -> None:
+        metrics.MCP_CALLS.labels(me, self.audience, tool, outcome).inc()
+        metrics.MCP_DURATION.labels(me, self.audience, tool).observe(time.perf_counter() - started)
+
+    async def _call_once(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         token = issue_service_token(self.caller, self.audience)
         headers = {
             "Authorization": f"Bearer {token}",

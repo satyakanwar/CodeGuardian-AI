@@ -107,6 +107,30 @@ async def approve(scan_id: str, body: ApprovalIn, cid: str = Depends(correlation
     return {"scan_id": scan_id, "status": "resume_queued"}
 
 
+class CancelIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@router.post("/scans/{scan_id}/cancel", summary="Cancel a queued, running or paused scan")
+async def cancel(scan_id: str, body: CancelIn, user: Principal = Depends(require("security_admin"))):
+    """Marks the scan CANCELLED at once; the orchestrator stops its work within seconds. A cancelled PR scan
+    never approves: its decision is BLOCK until a new scan runs."""
+    scan = await _get(scan_id)
+    status = WorkflowStatus(scan["workflow_status"])
+    if status.terminal:
+        raise ApiError(409, "already_finished", f"scan is already {status.value}")
+    scan.update(workflow_status=WorkflowStatus.CANCELLED.value, completed_at=utcnow().isoformat(),
+                error_messages=[*scan.get("error_messages", []), f"Cancelled by {user.name}: {body.reason}"][-20:])
+    if scan.get("scan_type") == ScanType.PR.value:
+        scan["decision"] = "BLOCK"
+    await get_store().upsert("scans", scan)
+    await publish_event(EventType.SCAN_CANCELLED, {"scan_id": scan_id, "actor": user.name, "reason": body.reason},
+                        subject=scan_id)
+    await emit_audit(user.name, "scan_cancelled", "scan", scan_id, reason=body.reason,
+                     before={"workflow_status": status.value}, after={"workflow_status": WorkflowStatus.CANCELLED.value})
+    return scan
+
+
 # ------------------------------------------------------------------ internal API
 class CreateIn(BaseModel):
     request: ScanRequest
@@ -132,8 +156,8 @@ async def internal_patch(scan_id: str, fields: dict[str, Any]):
     if bad:
         raise ApiError(422, "invalid_fields", f"fields not updatable: {sorted(bad)}")
     doc = await _get(scan_id)
-    # a superseded scan stays superseded
-    if doc["workflow_status"] == WorkflowStatus.SUPERSEDED.value and "workflow_status" in fields:
+    # a superseded or cancelled scan stays that way, whatever the workflow was doing when it was stopped
+    if WorkflowStatus(doc["workflow_status"]).stopped and "workflow_status" in fields:
         fields.pop("workflow_status")
     merged = Scan.model_validate({**doc, **fields}).model_dump(mode="json")
     await get_store().upsert("scans", merged)

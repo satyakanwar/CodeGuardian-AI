@@ -221,7 +221,12 @@ class Embedder:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for i in range(0, len(texts), 16):
-            r = await self.client.embeddings.create(model=self.deployment, input=texts[i:i + 16], dimensions=self.dimensions)
+            from codeguardian.common import metrics
+
+            with metrics.track_llm("embed", self.deployment):
+                r = await self.client.embeddings.create(model=self.deployment, input=texts[i:i + 16],
+                                                        dimensions=self.dimensions)
+            metrics.record_tokens(self.deployment, getattr(r, "usage", None))
             out += [d.embedding for d in r.data]
         return out
 

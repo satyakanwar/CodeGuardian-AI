@@ -40,9 +40,11 @@ from a2a.types import (
 from pydantic import ValidationError
 from starlette.applications import Starlette
 
+from codeguardian.common import metrics
 from codeguardian.common.auth import issue_service_token
 from codeguardian.common.logging import correlation_id_var, scan_id_var
 from codeguardian.common.service_app import ReadinessCheck, ServiceAuthMiddleware, health_routes
+from codeguardian.mcp_support import root_cause
 from codeguardian.schemas.v1 import SCHEMA_VERSION, AgentError, AgentResult, AgentTask, TaskStatus
 
 log = logging.getLogger(__name__)
@@ -75,6 +77,8 @@ class _Executor(AgentExecutor):
         await updater.start_work()
         started = time.monotonic()
         agent_task: AgentTask | None = None
+        active = metrics.AGENT_ACTIVE.labels(self.agent_name)
+        active.inc()
         try:
             raw = "".join(get_text_parts(context.message.parts))
             agent_task = AgentTask.model_validate_json(raw)
@@ -89,6 +93,7 @@ class _Executor(AgentExecutor):
                                  duration_ms=int((time.monotonic() - started) * 1000))
             await updater.add_artifact([Part(text=result.model_dump_json(), media_type=JSON)], name="agent-result")
             await updater.complete()
+            self._observe(agent_task.operation, started, None)
         except (AgentFailure, ValidationError, Exception) as e:  # noqa: BLE001 - every failure is reported
             if isinstance(e, AgentFailure):
                 err = AgentError(code=e.code, message=str(e)[:2000], retryable=e.retryable)
@@ -96,7 +101,7 @@ class _Executor(AgentExecutor):
                 err = AgentError(code="invalid_input", message=str(e)[:2000], retryable=False)
             else:
                 log.exception("agent %s crashed", self.agent_name)
-                err = AgentError(code="internal_error", message=f"{type(e).__name__}: {str(e)[:500]}", retryable=True)
+                err = AgentError(code="internal_error", message=root_cause(e), retryable=True)
             result = AgentResult(task_id=agent_task.task_id if agent_task else "unknown",
                                  scan_id=agent_task.scan_id if agent_task else "unknown",
                                  correlation_id=agent_task.correlation_id if agent_task else "unknown",
@@ -104,6 +109,16 @@ class _Executor(AgentExecutor):
                                  duration_ms=int((time.monotonic() - started) * 1000))
             await updater.add_artifact([Part(text=result.model_dump_json(), media_type=JSON)], name="agent-result")
             await updater.failed()
+            self._observe(agent_task.operation if agent_task else "unknown", started, err.code)
+        finally:
+            active.dec()
+
+    def _observe(self, operation: str, started: float, error: str | None) -> None:
+        operation = operation[:40] if operation.replace("_", "").replace("-", "").isalnum() else "invalid"
+        metrics.AGENT_DURATION.labels(self.agent_name, operation).observe(time.monotonic() - started)
+        metrics.AGENT_EXECUTIONS.labels(self.agent_name, operation, "failure" if error else "success").inc()
+        if error:
+            metrics.AGENT_FAILURES.labels(self.agent_name, operation, error[:40]).inc()
 
     async def cancel(self, context: RequestContext, event_queue) -> None:
         if context.current_task:

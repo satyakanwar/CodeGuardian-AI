@@ -80,21 +80,21 @@ async def _call(coro):
 async def get_repository(repository: str, ctx: Context) -> dict:
     """Repository metadata (owner/name)."""
     require_caller(ctx, READERS)
-    return await _call(get_backend(get_settings()).get_repository(_repo(repository)))
+    return await _call(get_backend(get_settings(), repository).get_repository(_repo(repository)))
 
 
 @tool
 async def get_pull_request(repository: str, number: int, ctx: Context) -> PullRequestInfo:
     """Pull request metadata including head/base SHAs. Title/author are untrusted text."""
     require_caller(ctx, READERS)
-    return PullRequestInfo(**await _call(get_backend(get_settings()).get_pull_request(_repo(repository), number)))
+    return PullRequestInfo(**await _call(get_backend(get_settings(), repository).get_pull_request(_repo(repository), number)))
 
 
 @tool
 async def get_changed_files(repository: str, number: int, ctx: Context) -> ChangedFiles:
     """Files changed in a pull request (up to 3000)."""
     require_caller(ctx, READERS)
-    files = await _call(get_backend(get_settings()).get_changed_files(_repo(repository), number))
+    files = await _call(get_backend(get_settings(), repository).get_changed_files(_repo(repository), number))
     return ChangedFiles(files=[ChangedFile(**f) for f in files])
 
 
@@ -104,7 +104,7 @@ async def create_check_run(repository: str, head_sha: str, external_id: str, ctx
     """Create an in-progress check run on the PR head commit."""
     require_caller(ctx, WRITERS)
     s = get_settings()
-    return await _call(get_backend(s).create_check_run(_repo(repository), _sha(head_sha), s.github_check_name,
+    return await _call(get_backend(s, repository).create_check_run(_repo(repository), _sha(head_sha), s.github_check_name,
                                                        external_id[:100], details_url))
 
 
@@ -117,7 +117,7 @@ async def update_check_run(repository: str, check_run_id: int, status: str, titl
         raise ValueError("status must be in_progress or completed")
     if status == "completed" and conclusion not in {"success", "failure", "neutral", "action_required"}:
         raise ValueError("invalid conclusion")
-    return await _call(get_backend(get_settings()).update_check_run(
+    return await _call(get_backend(get_settings(), repository).update_check_run(
         _repo(repository), check_run_id, status, conclusion, title, summary, text,
         [a.model_dump() for a in (annotations or [])]))
 
@@ -127,7 +127,7 @@ async def add_review_comment(repository: str, number: int, commit_sha: str, path
                              ctx: Context) -> dict:
     """Inline review comment on a changed line."""
     require_caller(ctx, WRITERS)
-    return await _call(get_backend(get_settings()).add_review_comment(_repo(repository), number, _sha(commit_sha), path,
+    return await _call(get_backend(get_settings(), repository).add_review_comment(_repo(repository), number, _sha(commit_sha), path,
                                                                       line, body))
 
 
@@ -137,14 +137,14 @@ async def submit_review(repository: str, number: int, commit_sha: str, event: st
     require_caller(ctx, WRITERS)
     if event not in {"COMMENT", "REQUEST_CHANGES"}:
         raise ValueError("event must be COMMENT or REQUEST_CHANGES")
-    return await _call(get_backend(get_settings()).submit_review(_repo(repository), number, _sha(commit_sha), event, body))
+    return await _call(get_backend(get_settings(), repository).submit_review(_repo(repository), number, _sha(commit_sha), event, body))
 
 
 @tool
 async def create_read_token(repository: str, ctx: Context) -> dict:
     """Short-lived contents:read installation token, only for the Repository MCP to clone."""
     require_caller(ctx, TOKEN_CALLERS)
-    return {"token": await _call(get_backend(get_settings()).create_read_token(_repo(repository)))}
+    return {"token": await _call(get_backend(get_settings(), repository).create_read_token(_repo(repository)))}
 
 
 async def _ready() -> tuple[bool, str]:

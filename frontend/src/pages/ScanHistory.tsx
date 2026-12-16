@@ -17,7 +17,7 @@ export default function ScanHistory() {
     <>
       <PageHeader title="Scan history" actions={<>
         <select className="input w-44" value={status} onChange={(e) => { setStatus(e.target.value); setCursor(undefined); }}>
-          <option value="">All statuses</option>{["QUEUED", "RUNNING", "AWAITING_APPROVAL", "COMPLETED", "FAILED", "SUPERSEDED"].map((s) => <option key={s}>{s}</option>)}</select>
+          <option value="">All statuses</option>{["QUEUED", "RUNNING", "AWAITING_APPROVAL", "COMPLETED", "FAILED", "SUPERSEDED", "CANCELLED"].map((s) => <option key={s}>{s}</option>)}</select>
         <select className="input w-32" value={type} onChange={(e) => { setType(e.target.value); setCursor(undefined); }}><option value="">All types</option><option>FULL</option><option>PR</option></select></>} />
       {loading && !data ? <Loading /> : error ? <ErrorState message={error} retry={reload} /> : (
         <div className="card overflow-hidden">

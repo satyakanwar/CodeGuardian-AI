@@ -9,3 +9,4 @@ frontend/dist/
 evaluation-results.json
 .pytest_cache/
 .ruff_cache/
+secrets/

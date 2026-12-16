@@ -1,5 +1,5 @@
 export type Severity = "CRITICAL" | "MAJOR" | "MINOR" | "INFORMATIONAL";
-export type WorkflowStatus = "QUEUED" | "RUNNING" | "AWAITING_APPROVAL" | "COMPLETED" | "FAILED" | "SUPERSEDED";
+export type WorkflowStatus = "QUEUED" | "RUNNING" | "AWAITING_APPROVAL" | "COMPLETED" | "FAILED" | "SUPERSEDED" | "CANCELLED";
 export type Decision = "APPROVE" | "APPROVE_WITH_WARNING" | "BLOCK" | "PENDING_REVIEW";
 
 export interface Page<T> { items: T[]; next_cursor: string | null }

@@ -149,12 +149,27 @@ class AzureBlobStore(BlobStore):
         return self._svc.get_blob_client(container, name).url
 
     async def put(self, container, name, data, content_type):
+        from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
         from azure.storage.blob import ContentSettings
 
         check_blob_owner(self.owner, container)
         blob = self._svc.get_blob_client(container, name)
-        await blob.upload_blob(data, overwrite=True, content_settings=ContentSettings(content_type=content_type))
+        settings = ContentSettings(content_type=content_type)
+        try:
+            await blob.upload_blob(data, overwrite=True, content_settings=settings)
+        except ResourceNotFoundError:  # first write: create the private container (Bicep creates them in Azure)
+            try:
+                await self._svc.create_container(container)
+            except ResourceExistsError:
+                pass
+            await blob.upload_blob(data, overwrite=True, content_settings=settings)
         return blob.url
+
+    async def check(self) -> str:
+        """Readiness: proves the account and credentials work (lists at most one container)."""
+        async for _ in self._svc.list_containers(results_per_page=1):
+            break
+        return f"Azure Blob Storage {self._svc.account_name}"
 
     def _split(self, uri: str) -> tuple[str, str]:
         path = urlparse(uri).path.lstrip("/")
@@ -175,6 +190,28 @@ class AzureBlobStore(BlobStore):
     async def exists(self, uri):
         container, name = self._split(uri)
         return await self._svc.get_blob_client(container, name).exists()
+
+
+class FallbackBlobStore(BlobStore):
+    """Writes go to Azure; blobs written before switching to Azure (cg-blob:// URIs) are still read from disk."""
+
+    def __init__(self, primary: AzureBlobStore, legacy: BlobStore):
+        self.primary, self.legacy, self.owner = primary, legacy, primary.owner
+
+    def uri_for(self, container, name):
+        return self.primary.uri_for(container, name)
+
+    async def put(self, container, name, data, content_type):
+        return await self.primary.put(container, name, data, content_type)
+
+    async def get(self, uri):
+        return await (self.legacy if uri.startswith("cg-blob://") else self.primary).get(uri)
+
+    async def exists(self, uri):
+        return await (self.legacy if uri.startswith("cg-blob://") else self.primary).exists(uri)
+
+    async def check(self) -> str:
+        return await self.primary.check()
 
 
 class ServiceBusJobQueue(JobQueue):

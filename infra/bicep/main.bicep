@@ -71,7 +71,7 @@ var dataOwners = [
 
 // event topology (mirrors codeguardian.schemas.v1.SUBSCRIPTIONS)
 var subscriptions = [
-  { name: 'orchestrator', eventTypes: ['scan.requested', 'scan.resume_requested'] }
+  { name: 'orchestrator', eventTypes: ['scan.requested', 'scan.resume_requested', 'scan.cancelled'] }
   { name: 'repository', eventTypes: ['scan.completed', 'pull_request.opened'] }
   { name: 'scan', eventTypes: ['pull_request.opened', 'pr.decision_overridden'] }
   { name: 'memory', eventTypes: ['feedback.submitted', 'audit.recorded'] }

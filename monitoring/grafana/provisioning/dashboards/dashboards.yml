@@ -1,0 +1,19 @@
+# Dashboards are files in monitoring/grafana/dashboards (built by scripts/build_dashboards.py).
+# They are re-read every 60 s and survive container restarts; edits made in the UI are not saved back
+# (allowUiUpdates: false), so the repository stays the single source of truth.
+apiVersion: 1
+providers:
+  - name: codeguardian
+    folder: CodeGuardian
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options: { path: /var/lib/grafana/dashboards/codeguardian }
+  - name: infrastructure
+    folder: Infrastructure
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options: { path: /var/lib/grafana/dashboards/infrastructure }

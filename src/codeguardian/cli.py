@@ -51,6 +51,10 @@ def serve(service: str, host: str, port: int | None) -> None:
 
         configure_azure_monitor(connection_string=s.applicationinsights_connection_string)
     app = importlib.import_module(module).create_app()
+    if s.metrics_enabled:  # GET /metrics for Prometheus (see codeguardian.common.metrics)
+        from codeguardian.common.metrics import install
+
+        app = install(app, service)
     uvicorn.run(app, host=host, port=port or int(os.environ.get("PORT", default_port)), log_level="warning",
                 proxy_headers=True, forwarded_allow_ips="*")
 
@@ -178,7 +182,9 @@ def main(argv: list[str] | None = None) -> None:
     pt.add_argument("--number", type=int, help="PR number (default: a stable number derived from the branch)")
     pt.add_argument("--api-url", default="http://127.0.0.1:8000")
     sub.add_parser("ingest", help="index knowledge/ into Azure AI Search (RAG_MODE=azure)")
-    sub.add_parser("check-azure", help="test the Azure OpenAI chat/embedding deployments and Azure AI Search")
+    sub.add_parser("check-azure", help="test the Azure OpenAI chat/embedding deployments, Azure AI Search and Blob Storage")
+    cg = sub.add_parser("check-github", help="test the GitHub App settings (GITHUB_MODE=app)")
+    cg.add_argument("--repo", help="owner/name of a repository the App should be installed on")
     ev = sub.add_parser("evaluate", help="measure precision/recall and PR decision accuracy on the samples")
     ev.add_argument("--out", default="evaluation-results.json")
     a = p.parse_args(argv)
@@ -200,6 +206,20 @@ def main(argv: list[str] | None = None) -> None:
             print(f"ingest failed: {exc}", file=sys.stderr)
             print("Run 'codeguardian check-azure' to test each Azure setting.", file=sys.stderr)
             sys.exit(1)
+    elif a.cmd == "check-github":
+        from codeguardian.common.config import get_settings
+        from codeguardian.services.mcp_github.github_app import GitHubAppBackend, GitHubError
+
+        s = get_settings()
+        try:
+            result = asyncio.run(GitHubAppBackend(s).diagnose(a.repo))
+        except (GitHubError, OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)[:400]}, indent=2))
+            sys.exit(1)
+        ok = not result["missing_permissions"] and result["pull_request_events"] and (not a.repo or result.get("installed_on_repo"))
+        print(json.dumps({"ok": bool(ok), "github_mode": s.github_mode, "webhook_secret_set": bool(s.github_webhook_secret
+                          and s.github_webhook_secret != "dev-webhook-secret"), **result}, indent=2))  # noqa: S105 - compares with the dev default
+        sys.exit(0 if ok else 1)
     elif a.cmd == "check-azure":
         from codeguardian.common.azure_check import check_all
         from codeguardian.common.config import get_settings

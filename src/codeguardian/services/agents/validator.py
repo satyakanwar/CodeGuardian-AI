@@ -13,9 +13,10 @@ import logging
 import re
 
 from codeguardian.a2a_support import AgentFailure, build_agent_app, build_agent_card
+from codeguardian.common import metrics
 from codeguardian.common.config import get_settings
 from codeguardian.llm.adapters import get_llm
-from codeguardian.mcp_support import McpToolClient, ToolCallError
+from codeguardian.mcp_support import McpToolClient, ToolCallError, root_cause
 from codeguardian.rag.pipeline import get_retriever
 from codeguardian.schemas.v1 import AgentTask, Finding, Reference, Severity, ValidatedFinding, Verdict
 
@@ -63,6 +64,25 @@ async def verify_evidence(repo: McpToolClient, ws: str, f: Finding) -> tuple[boo
 
 async def validate_one(f: Finding, ws: str, repo: McpToolClient, feedback: dict[str, list[str]],
                        sem: asyncio.Semaphore) -> ValidatedFinding:
+    """Bounded concurrency; a failure on one finding never fails the whole batch: the finding stays open
+    (UNCERTAIN counts as blocking under the policy), so an infrastructure error can never hide a finding."""
+    async with sem:
+        try:
+            v = await _validate_one(f, ws, repo, feedback)
+            metrics.FINDINGS_VALIDATED.labels(v.verdict.value).inc()
+            return v
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            metrics.FINDINGS_VALIDATED.labels("validation_unavailable").inc()
+            log.warning("validation of %s failed, kept open as UNCERTAIN: %s", f.fingerprint, root_cause(exc))
+            return ValidatedFinding(**f.model_dump(), verdict=Verdict.UNCERTAIN, evidence_verified=False,
+                                    validation_reasoning=("Automatic validation could not complete "
+                                                          f"({root_cause(exc)}). The finding is kept open for review."),
+                                    validator_model="unavailable")
+
+
+async def _validate_one(f: Finding, ws: str, repo: McpToolClient, feedback: dict[str, list[str]]) -> ValidatedFinding:
     llm, retriever = get_llm(), get_retriever()
     verified, reason, context = await verify_evidence(repo, ws, f)
     base = f.model_dump()
@@ -71,10 +91,9 @@ async def validate_one(f: Finding, ws: str, repo: McpToolClient, feedback: dict[
         return ValidatedFinding(**base, verdict=Verdict.FALSE_POSITIVE, evidence_verified=False,
                                 validation_reasoning=f"Deterministic evidence check failed: {reason}.",
                                 validator_model="deterministic")
-    async with sem:
-        refs = await retriever.retrieve(f"{f.title} {f.cwe_id or ''} verify false positive mitigation",
-                                        [f.cwe_id] if f.cwe_id else None, k=3)
-        triage = await llm.triage(f, context, refs, feedback.get(f.fingerprint, []))
+    refs = await retriever.retrieve(f"{f.title} {f.cwe_id or ''} verify false positive mitigation",
+                                    [f.cwe_id] if f.cwe_id else None, k=3)
+    triage = await llm.triage(f, context, refs, feedback.get(f.fingerprint, []))
     disputed = triage.verdict == Verdict.FALSE_POSITIVE and f.severity in BLOCKING
     references = list(f.references)
     known = {r.ref_id for r in references}
@@ -102,7 +121,8 @@ async def handle(task: AgentTask) -> dict:
     validated = await asyncio.gather(*(validate_one(f, p["workspace_id"], repo, feedback, sem) for f in findings))
     stats = {
         "input": len(findings),
-        "evidence_failed": sum(not v.evidence_verified for v in validated),
+        "evidence_failed": sum(not v.evidence_verified and v.verdict == Verdict.FALSE_POSITIVE for v in validated),
+        "validation_unavailable": sum(v.validator_model == "unavailable" for v in validated),
         "true_positive": sum(v.verdict == Verdict.TRUE_POSITIVE for v in validated),
         "false_positive": sum(v.verdict == Verdict.FALSE_POSITIVE and not v.disputed for v in validated),
         "uncertain": sum(v.verdict == Verdict.UNCERTAIN for v in validated),

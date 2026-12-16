@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 import httpx
 
+from codeguardian.common import metrics
 from codeguardian.common.auth import issue_service_token
 from codeguardian.common.config import get_settings
 from codeguardian.common.logging import correlation_id_var
@@ -56,15 +58,25 @@ class ServiceClient:
 
     async def raw(self, method: str, path: str, *, params=None, json=None, content=None, headers=None) -> httpx.Response:
         url = service_url(self.target) + path
+        me = get_settings().service_name
         last: Exception | None = None
         for attempt in range(3):
+            started = time.perf_counter()
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as c:
-                    return await c.request(method, url, params=params, json=json, content=content,
-                                           headers=self._headers(headers))
+                    r = await c.request(method, url, params=params, json=json, content=content,
+                                        headers=self._headers(headers))
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError) as e:  # transient: retry
                 last = e
+                metrics.CLIENT_REQUESTS.labels(me, self.target, "connection_error").inc()
                 await asyncio.sleep(0.3 * (attempt + 1))
+            except httpx.HTTPError:
+                metrics.CLIENT_REQUESTS.labels(me, self.target, "error").inc()
+                raise
+            else:
+                metrics.CLIENT_DURATION.labels(me, self.target).observe(time.perf_counter() - started)
+                metrics.CLIENT_REQUESTS.labels(me, self.target, f"{r.status_code // 100}xx").inc()
+                return r
         raise ServiceCallError(self.target, 503, "service_unavailable", f"{self.target} unreachable: {type(last).__name__}")
 
     async def call(self, method: str, path: str, **kw) -> Any:

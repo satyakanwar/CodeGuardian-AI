@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     cosmos_database: str = "codeguardian"
     azure_storage_account_url: str = ""
     azure_storage_connection_string: str = ""
+    # Blob storage can be switched on its own: "" follows CG_ADAPTER_MODE; "azure" keeps databases local but puts
+    # reports and checkpoints in Azure Blob Storage.
+    blob_mode: Literal["", "local", "azure"] = ""
+    # Public address of the web app, used for "Details" links on GitHub checks (e.g. https://cg.example.com)
+    public_app_url: str = ""
     reports_container: str = "reports"
     artifacts_container: str = "artifacts"
     servicebus_namespace: str = ""
@@ -119,7 +124,8 @@ class Settings(BaseSettings):
     pr_policy_file: Path = REPO_ROOT / "policies" / "pr-policy.yaml"
     severity_map_file: Path = REPO_ROOT / "policies" / "severity-map.yaml"
     rules_dir: Path = REPO_ROOT / "rules"
-    applicationinsights_connection_string: str = ""
+    applicationinsights_connection_string: str = ""  # optional, Azure Container Apps only; not used on the VM
+    metrics_enabled: bool = True  # Prometheus /metrics on every service
     report_validator_engine: Literal["local", "foundry"] = "local"
     foundry_project_endpoint: str = ""
     foundry_agent_id: str = ""

@@ -1,0 +1,57 @@
+# Production overlay for a single Azure VM: HTTPS on 80/443 through Caddy, nothing else reachable from outside.
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull            (registry images, see CI/CD)
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# or build on the VM:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile build build base
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# See docs/vm-deployment.md and docs/monitoring.md. Requires Docker Compose v2.24+ (for !reset).
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      CG_DOMAIN: ${CG_DOMAIN:?set CG_DOMAIN in .env (e.g. codeguardian.example.com)}
+      CG_ACME_EMAIL: ${CG_ACME_EMAIL:?set CG_ACME_EMAIL in .env (Let's Encrypt account e-mail)}
+      GRAFANA_ALLOWED_CIDRS: ${GRAFANA_ALLOWED_CIDRS:-0.0.0.0/0 ::/0}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [public]
+    healthcheck: { test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:2019/config/ || exit 1"], interval: 30s, timeout: 5s, retries: 5 }
+    depends_on: { frontend: { condition: service_started }, grafana: { condition: service_started } }
+
+  frontend:
+    ports: !reset []            # reached only through Caddy
+    build:
+      args:
+        VITE_AUTH_MODE: ${AUTH_MODE:-dev}
+        VITE_ENTRA_CLIENT_ID: ${VITE_ENTRA_CLIENT_ID:-}
+        VITE_ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+        VITE_ENTRA_API_SCOPE: ${VITE_ENTRA_API_SCOPE:-}
+
+  gateway:
+    ports: !reset []            # the frontend's nginx proxies /api and /webhooks to it
+    environment:
+      CORS_ORIGINS: https://${CG_DOMAIN}
+
+  mcp-github:                   # the only service that signs in as the GitHub App
+    volumes:
+      # put the App's private key at ./secrets/github-app.pem on the VM (owner uid 10001, mode 400) and set
+      # GITHUB_APP_PRIVATE_KEY_PATH=/run/secrets/codeguardian/github-app.pem in .env
+      - ./secrets:/run/secrets/codeguardian:ro
+
+  grafana:
+    ports: !reset []            # https://<domain>/grafana/ through Caddy (login required)
+    environment:
+      GF_SERVER_ROOT_URL: https://${CG_DOMAIN}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_AUTH_LOGIN_MAXIMUM_INACTIVE_LIFETIME_DURATION: 7d
+
+volumes:
+  caddy-data: {}
+  caddy-config: {}

@@ -66,10 +66,16 @@ class WorkflowStatus(StrEnum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     SUPERSEDED = "SUPERSEDED"
+    CANCELLED = "CANCELLED"
 
     @property
     def terminal(self) -> bool:
-        return self in (WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.SUPERSEDED)
+        return self in (WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.SUPERSEDED, WorkflowStatus.CANCELLED)
+
+    @property
+    def stopped(self) -> bool:
+        """Ended by something other than the workflow itself (a newer commit, or a person)."""
+        return self in (WorkflowStatus.SUPERSEDED, WorkflowStatus.CANCELLED)
 
 
 class StageState(StrEnum):
@@ -498,6 +504,7 @@ class ToolResult(Strict):
 class EventType(StrEnum):
     SCAN_REQUESTED = "scan.requested"  # scan service -> orchestrator (command)
     SCAN_RESUME_REQUESTED = "scan.resume_requested"  # scan service -> orchestrator (human review answer)
+    SCAN_CANCELLED = "scan.cancelled"  # scan service -> orchestrator (a security admin cancelled the scan)
     SCAN_COMPLETED = "scan.completed"  # orchestrator -> repository (last scan, security score)
     PULL_REQUEST_OPENED = "pull_request.opened"  # github integration -> scan, repository
     PR_DECISION_OVERRIDDEN = "pr.decision_overridden"  # github integration -> scan
@@ -518,7 +525,7 @@ class Event(Strict):
 
 # Static topology (like Service Bus subscriptions / RabbitMQ bindings): which service receives which events.
 SUBSCRIPTIONS: dict[str, tuple[EventType, ...]] = {
-    "orchestrator": (EventType.SCAN_REQUESTED, EventType.SCAN_RESUME_REQUESTED),
+    "orchestrator": (EventType.SCAN_REQUESTED, EventType.SCAN_RESUME_REQUESTED, EventType.SCAN_CANCELLED),
     "repository": (EventType.SCAN_COMPLETED, EventType.PULL_REQUEST_OPENED),
     "scan": (EventType.PULL_REQUEST_OPENED, EventType.PR_DECISION_OVERRIDDEN),
     "memory": (EventType.FEEDBACK_SUBMITTED, EventType.AUDIT_RECORDED),

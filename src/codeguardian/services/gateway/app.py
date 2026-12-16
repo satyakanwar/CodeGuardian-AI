@@ -189,7 +189,8 @@ async def settings_view(_: Principal = Depends(require("viewer"))):
     s = get_settings()
     policy = load_policy(s.pr_policy_file)
     return {
-        "app_env": s.app_env, "adapter_mode": s.adapter_mode, "llm_mode": s.llm_mode, "rag_mode": s.rag_mode,
+        "app_env": s.app_env, "adapter_mode": s.adapter_mode, "blob_mode": s.blob_mode or s.adapter_mode,
+        "llm_mode": s.llm_mode, "rag_mode": s.rag_mode,
         "github_mode": s.github_mode, "auth_mode": s.auth_mode, "report_validator_engine": s.report_validator_engine,
         "event_bus_mode": s.event_bus_mode, "check_name": s.github_check_name,
         "limits": {"max_repo_size_mb": s.max_repo_size_mb, "max_files": s.max_files, "max_file_size_kb": s.max_file_size_kb,
@@ -198,7 +199,8 @@ async def settings_view(_: Principal = Depends(require("viewer"))):
         "policy": policy.model_dump(mode="json"),
         "mock_components": [n for n, on in [("LLM", s.llm_mode == "mock"), ("RAG retriever", s.rag_mode == "local"),
                                             ("GitHub", s.github_mode == "mock"),
-                                            ("storage", s.adapter_mode == "local"),
+                                            ("database", s.adapter_mode == "local"),
+                                            ("report storage", (s.blob_mode or s.adapter_mode) == "local"),
                                             ("event bus", s.event_bus_mode == "local"),
                                             ("user auth", s.auth_mode == "dev")] if on],
     }

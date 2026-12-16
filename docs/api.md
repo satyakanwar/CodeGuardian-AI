@@ -52,6 +52,7 @@ Errors use one envelope everywhere: `{"error": {"code", "message", "details", "c
 | GET | `/api/v1/scans` | List Scans |
 | GET | `/api/v1/scans/{scan_id}` | Get Scan |
 | POST | `/api/v1/scans/{scan_id}/approval` | Resolve disputed findings (HITL) |
+| POST | `/api/v1/scans/{scan_id}/cancel` | Cancel a queued, running or paused scan (security_admin, reason required) |
 | POST | `/internal/scans` | Internal Create |
 | GET | `/internal/scans` | Internal Latest |
 | GET | `/internal/scans/{scan_id}` | Internal Get |

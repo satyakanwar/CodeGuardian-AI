@@ -152,6 +152,25 @@ async def check_search(s: Settings) -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
 
+async def check_blob(s: Settings) -> dict:
+    from codeguardian.storage import blob_mode
+
+    if blob_mode() != "azure":
+        return {"ok": None, "skipped": "BLOB_MODE is local (reports stored on disk)"}
+    if not (s.azure_storage_connection_string or s.azure_storage_account_url):
+        return {"ok": False, "error": "Set AZURE_STORAGE_CONNECTION_STRING (local) or AZURE_STORAGE_ACCOUNT_URL (managed identity)."}
+    try:
+        from codeguardian.storage.azure import AzureBlobStore
+
+        store = AzureBlobStore(s.azure_storage_account_url, s.azure_storage_connection_string, s.azure_client_id, "reporting")
+        return {"ok": True, "account": await store.check()}
+    except Exception as exc:  # noqa: BLE001
+        status = getattr(exc, "status_code", None)
+        if status in (401, 403):
+            return {"ok": False, "error": "Blob Storage rejected the credentials: check the connection string / account key."}
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
+
 async def check_all(s: Settings) -> dict:
     out = {"endpoint": None, "chat": await check_chat(s), "embeddings": await check_embeddings(s)}
     try:
@@ -159,4 +178,5 @@ async def check_all(s: Settings) -> dict:
     except AzureConfigError:
         pass
     out["search"] = await check_search(s) if s.azure_search_endpoint else {"ok": None, "skipped": "no endpoint set"}
+    out["blob_storage"] = await check_blob(s)
     return out

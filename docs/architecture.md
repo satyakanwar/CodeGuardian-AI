@@ -48,6 +48,26 @@ Enforcement:
 
 The `codeguardian` owner is the legacy shared database, used only by low-level unit tests.
 
+## Deployment and monitoring (single Azure VM)
+
+```
+                    Azure VM (Ubuntu 24.04) - Docker Compose, restart: unless-stopped
+ Internet ─443─> Caddy ─┬─ /          frontend (nginx) ─/api,/webhooks─> gateway ─> 17 services, RabbitMQ   [internal]
+                        └─ /grafana/  Grafana ─> Prometheus ──scrape /metrics every 15 s──> all 18 services  [internal]
+                                                    ├──> cAdvisor (container CPU/memory/I/O/network/restarts) [monitoring]
+                                                    └──> Node Exporter (VM CPU/memory/disk/network; host network,
+                                                                         bound to the private monitoring bridge)
+ GitHub Actions: test ─> build ─> push to GHCR (tag = commit SHA) ─> SSH ─> scripts/deploy-vm.sh <sha>
+```
+
+- Every service exposes `GET /metrics` (prometheus-client, one middleware for all FastAPI/A2A/MCP apps) with
+  request, inter-service, agent, LLM, MCP and scan-workflow metrics (catalogue: [monitoring.md](monitoring.md)).
+- Prometheus, cAdvisor and Node Exporter are never published; Grafana is reached through Caddy with a login.
+- Dashboards: four community dashboards (grafana.com 1860, 21743, 3681, 16110 — adapted, see
+  `monitoring/grafana/SOURCES.md`) plus one custom AI-agent dashboard; provisioned from files.
+- Azure Monitor / Application Insights are not used on the VM. The Container Apps path in `infra/bicep` is unchanged.
+- Guide: [vm-deployment.md](vm-deployment.md).
+
 ## Decisions and differences from the PDF
 
 | Topic | Implementation | Why |

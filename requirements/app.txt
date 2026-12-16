@@ -325,6 +325,8 @@ pamqp==6.0.0
     # via aiormq
 pillow==13.0.0
     # via reportlab
+prometheus-client==0.27.0
+    # via codeguardian (pyproject.toml)
 propcache==0.5.4
     # via
     #   aiohttp

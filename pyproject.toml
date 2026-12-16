@@ -29,6 +29,7 @@ dependencies = [
   "azure-search-documents>=11.6",
   "azure-monitor-opentelemetry>=1.6",
   "aio-pika>=9.4",
+  "prometheus-client>=0.21",  # /metrics on every service (Prometheus + Grafana monitoring)
 ]
 
 [project.optional-dependencies]

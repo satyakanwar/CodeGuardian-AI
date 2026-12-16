@@ -126,6 +126,19 @@ def test_scan_service_lifecycle_and_events(service):
     assert c.post(f"/api/v1/scans/{sid}/approval", json={"decisions": {"f": "CONFIRM"}, "reason": "confirmed real"},
                   headers=hdr("scan")).status_code == 202
     assert drain("orchestrator")[0].event_type == EventType.SCAN_RESUME_REQUESTED
+    # cancel: security_admin only, with a reason; becomes CANCELLED at once, tells the orchestrator, is audited,
+    # and the orchestrator can no longer change its status
+    assert c.post(f"/api/v1/scans/{sid}/cancel", json={"reason": "wrong branch"},
+                  headers=hdr("scan", role="developer")).status_code == 403
+    assert c.post(f"/api/v1/scans/{sid}/cancel", json={"reason": "no"}, headers=hdr("scan")).status_code == 422
+    done = c.post(f"/api/v1/scans/{sid}/cancel", json={"reason": "wrong branch"}, headers=hdr("scan"))
+    assert done.status_code == 200 and done.json()["workflow_status"] == "CANCELLED"
+    assert "Cancelled by alice: wrong branch" in done.json()["error_messages"][-1]
+    ev = drain("orchestrator")
+    assert [e.event_type for e in ev] == [EventType.SCAN_CANCELLED] and ev[0].data["actor"] == "alice"
+    assert any(e.data.get("action") == "scan_cancelled" for e in drain("memory"))
+    assert c.patch(f"/internal/scans/{sid}", json={"workflow_status": "COMPLETED"}, headers=o).json()["workflow_status"] == "CANCELLED"
+    assert c.post(f"/api/v1/scans/{sid}/cancel", json={"reason": "again please"}, headers=hdr("scan")).status_code == 409
     # pull_request.opened creates the PR scan with the id chosen by the GitHub Integration service, idempotently
     pr_event = Event(event_type=EventType.PULL_REQUEST_OPENED, source="github-integration", data={
         "scan_id": "scan_" + "a" * 20, "pr_number": 5, "head_sha": "b" * 40, "head_ref": "f", "base_sha": "c" * 40,
