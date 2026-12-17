@@ -10,3 +10,5 @@ evaluation-results.json
 .pytest_cache/
 .ruff_cache/
 secrets/
+.env.*
+!.env.example
