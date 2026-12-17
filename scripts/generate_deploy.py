@@ -162,10 +162,11 @@ def compose() -> str:
               healthcheck('["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/health || exit 1"]', "30s", 5),
               "    depends_on: { gateway: { condition: service_started } }", ""]
     lines += monitoring_services()
+    lines += elk_services()
     lines += ["volumes:", "  rabbitmq-data: {}", "  workspaces: {}", "  demo-repos: {}",
-              "  prometheus-data: {}", "  grafana-data: {}"]
+              "  prometheus-data: {}", "  grafana-data: {}", "  elasticsearch-data: {}", "  filebeat-data: {}"]
     lines += [f"  {o}-db: {{}}" for o in sorted(STATEFUL)]
-    lines += ["", "networks:", "  internal: {}", "  public: {}",
+    lines += ["", "networks:", "  internal: {}", "  public: {}", "  logging: {}   # Filebeat -> Logstash -> Elasticsearch <- Kibana",
               "  monitoring:  # private bridge; its gateway address is where Node Exporter listens",
               "    driver_opts: { com.docker.network.bridge.name: cg-monitoring }",
               f"    ipam: {{ config: [{{ subnet: {MONITORING_SUBNET}, gateway: {MONITORING_GATEWAY} }}] }}", ""]
@@ -238,16 +239,256 @@ def monitoring_services() -> list[str]:
         '      GF_NEWS_NEWS_FEED_ENABLED: "false"',
         "      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3000/}",
         '      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/codeguardian/codeguardian-agents.json"',
+        "      # alert e-mails (optional; alerts are always shown in Grafana and Kibana): docs/logging-and-alerts.md",
+        '      GF_SMTP_ENABLED: "${GRAFANA_SMTP_ENABLED:-false}"',
+        "      GF_SMTP_HOST: ${GRAFANA_SMTP_HOST:-smtp.gmail.com:587}",
+        "      GF_SMTP_USER: ${GRAFANA_SMTP_USER:-}",
+        "      GF_SMTP_PASSWORD: ${GRAFANA_SMTP_PASSWORD:-}",
+        "      GF_SMTP_FROM_ADDRESS: ${GRAFANA_SMTP_FROM:-${GRAFANA_SMTP_USER:-codeguardian@localhost}}",
+        "      GF_SMTP_FROM_NAME: CodeGuardian alerts",
+        "      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-root@localhost}",
         "    volumes:",
         "      - grafana-data:/var/lib/grafana",
         "      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro",
         "      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro",
-        "    networks: [monitoring, public]   # public: reached by Caddy at https://<domain>/grafana/",
+        "    networks: [monitoring, public, logging]   # public: Caddy (/grafana/); logging: alert webhook to Logstash",
         '    ports: ["127.0.0.1:3000:3000"]   # localhost only; production removes it (docker-compose.prod.yml)',
         healthcheck('["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/api/health || exit 1"]', "30s", 5),
         "    depends_on: { prometheus: { condition: service_healthy } }",
         "",
     ]
+
+
+ELASTIC_VERSION = "9.6.0"   # Elasticsearch, Logstash, Kibana and Filebeat must share one version
+
+
+def elk_services() -> list[str]:
+    v = f"${{ELASTIC_VERSION:-{ELASTIC_VERSION}}}"
+    log = "    logging: { driver: json-file, options: { max-size: 10m, max-file: \"3\" } }"
+    req = "?set {} in .env (see docs/logging-and-alerts.md)"
+    return [
+        "  # ------------------------------------------------------------------ logs: ELK (docs/logging-and-alerts.md)",
+        "  elasticsearch:",
+        f"    image: docker.elastic.co/elasticsearch/elasticsearch:{v}",
+        "    restart: unless-stopped",
+        log,
+        "    environment:",
+        "      discovery.type: single-node",
+        f"      ELASTIC_PASSWORD: ${{ELASTIC_PASSWORD:{req.format('ELASTIC_PASSWORD')}}}",
+        '      xpack.security.enabled: "true"',
+        '      xpack.security.http.ssl.enabled: "false"       # private Docker network only; never published',
+        '      xpack.security.transport.ssl.enabled: "false"',
+        '      xpack.ml.enabled: "false"                      # saves memory; not used',
+        "      ES_JAVA_OPTS: -Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g}",
+        "    mem_limit: ${ES_MEM_LIMIT:-2g}",
+        "    ulimits: { memlock: { soft: -1, hard: -1 }, nofile: { soft: 65536, hard: 65536 } }",
+        "    volumes: [elasticsearch-data:/usr/share/elasticsearch/data]",
+        "    networks: [logging]   # no published port",
+        "    healthcheck:",
+        "      test: [\"CMD-SHELL\", \"curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\\\"status\\\":\\\"(green|yellow)\\\"'\"]",
+        "      interval: 20s",
+        "      timeout: 10s",
+        "      retries: 15",
+        "      start_period: 60s",
+        "",
+        "  elk-setup:   # one-shot: passwords, writer user, index templates, retention, Kibana dashboards and rules",
+        f"    image: docker.elastic.co/elasticsearch/elasticsearch:{v}",
+        '    restart: "no"',
+        "    user: \"0\"",
+        "    entrypoint: [\"bash\", \"/setup/setup.sh\", \"es\"]",
+        "    environment:",
+        f"      ELASTIC_PASSWORD: ${{ELASTIC_PASSWORD:{req.format('ELASTIC_PASSWORD')}}}",
+        f"      KIBANA_SYSTEM_PASSWORD: ${{KIBANA_SYSTEM_PASSWORD:{req.format('KIBANA_SYSTEM_PASSWORD')}}}",
+        f"      LOGSTASH_WRITER_PASSWORD: ${{LOGSTASH_WRITER_PASSWORD:{req.format('LOGSTASH_WRITER_PASSWORD')}}}",
+        "      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}",
+        "    volumes: [./monitoring/elk/setup:/setup:ro, ./monitoring/elk/kibana:/kibana:ro]",
+        "    networks: [logging]",
+        "    depends_on: { elasticsearch: { condition: service_healthy } }",
+        "",
+        "  logstash:",
+        f"    image: docker.elastic.co/logstash/logstash:{v}",
+        "    restart: unless-stopped",
+        log,
+        "    environment:",
+        "      LS_JAVA_OPTS: -Xms${LOGSTASH_HEAP:-512m} -Xmx${LOGSTASH_HEAP:-512m}",
+        f"      LOGSTASH_WRITER_PASSWORD: ${{LOGSTASH_WRITER_PASSWORD:{req.format('LOGSTASH_WRITER_PASSWORD')}}}",
+        '      PIPELINE_WORKERS: "1"',
+        '      XPACK_MONITORING_ENABLED: "false"',
+        '      CONFIG_RELOAD_AUTOMATIC: "false"',
+        "    mem_limit: ${LOGSTASH_MEM_LIMIT:-1g}",
+        "    volumes: [./monitoring/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro]",
+        "    networks: [logging, monitoring]   # monitoring: receives Grafana alert webhooks",
+        "    healthcheck: { test: [\"CMD-SHELL\", \"curl -fs http://localhost:9600/ >/dev/null\"], interval: 30s, timeout: 10s, retries: 10, start_period: 90s }",
+        "    depends_on: { elk-setup: { condition: service_completed_successfully } }",
+        "",
+        "  kibana:",
+        f"    image: docker.elastic.co/kibana/kibana:{v}",
+        "    restart: unless-stopped",
+        log,
+        "    environment:",
+        "      ELASTICSEARCH_HOSTS: http://elasticsearch:9200",
+        "      ELASTICSEARCH_USERNAME: kibana_system",
+        f"      ELASTICSEARCH_PASSWORD: ${{KIBANA_SYSTEM_PASSWORD:{req.format('KIBANA_SYSTEM_PASSWORD')}}}",
+        "      SERVER_BASEPATH: /kibana",
+        '      SERVER_REWRITEBASEPATH: "true"',
+        "      SERVER_PUBLICBASEURL: ${KIBANA_PUBLIC_URL:-http://localhost:5601/kibana}",
+        f"      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${{KIBANA_ENCRYPTION_KEY:{req.format('KIBANA_ENCRYPTION_KEY')}}}",
+        "      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}",
+        "      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}",
+        '      TELEMETRY_OPTIN: "false"',
+        '      NODE_OPTIONS: "--max-old-space-size=768"',
+        "    mem_limit: ${KIBANA_MEM_LIMIT:-1g}",
+        "    networks: [logging, public]   # public: reached by Caddy at https://<domain>/kibana/",
+        '    ports: ["127.0.0.1:5601:5601"]   # localhost only; production removes it (docker-compose.prod.yml)',
+        "    healthcheck: { test: [\"CMD-SHELL\", \"curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/kibana/api/status | grep -qE '200|401'\"], interval: 30s, timeout: 10s, retries: 20, start_period: 120s }",
+        "    depends_on: { elk-setup: { condition: service_completed_successfully } }",
+        "",
+        "  kibana-setup:   # one-shot: imports the Kibana data views, dashboards and rules once Kibana is up",
+        f"    image: docker.elastic.co/elasticsearch/elasticsearch:{v}",
+        '    restart: "no"',
+        "    user: \"0\"",
+        "    entrypoint: [\"bash\", \"/setup/setup.sh\", \"kibana\"]",
+        "    environment:",
+        f"      ELASTIC_PASSWORD: ${{ELASTIC_PASSWORD:{req.format('ELASTIC_PASSWORD')}}}",
+        "    volumes: [./monitoring/elk/setup:/setup:ro, ./monitoring/elk/kibana:/kibana:ro]",
+        "    networks: [logging]",
+        "    depends_on: { kibana: { condition: service_healthy } }",
+        "",
+        "  filebeat:   # ships every container's logs (Docker json-file logs) to Logstash",
+        f"    image: docker.elastic.co/beats/filebeat:{v}",
+        "    restart: unless-stopped",
+        log,
+        "    user: root   # must read /var/lib/docker/containers and the Docker socket (read-only)",
+        "    command: [\"filebeat\", \"-e\", \"--strict.perms=false\"]",
+        "    mem_limit: 256m",
+        "    volumes:",
+        "      - ./monitoring/elk/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro",
+        "      - /var/lib/docker/containers:/var/lib/docker/containers:ro",
+        "      - /var/run/docker.sock:/var/run/docker.sock:ro",
+        "      - filebeat-data:/usr/share/filebeat/data",
+        "    networks: [logging]",
+        "    depends_on: { logstash: { condition: service_healthy } }",
+        "",
+    ]
+
+
+# Containers that Prometheus does not scrape directly: "container down" watches them through cAdvisor.
+WATCHED_CONTAINERS = ["rabbitmq", "frontend", "caddy", "elasticsearch", "logstash", "kibana", "filebeat"]
+
+
+def _rule(uid: str, title: str, expr: str, op: str, threshold: float, summary: str, description: str,
+          severity: str, for_: str = "1m", window: int = 600) -> list[str]:
+    """One Grafana-managed alert rule: query A (Prometheus, instant) -> reduce B (last) -> threshold C."""
+    # provisioning files expand $VAR: $$ keeps a literal $ (PromQL "$1", template "$labels")
+    expr, summary, description = (s.replace("$", "$$") for s in (expr, summary, description))
+    return [
+        f"      - uid: {uid}",
+        f"        title: {title}",
+        "        condition: C",
+        "        data:",
+        "          - refId: A",
+        f"            relativeTimeRange: {{ from: {window}, to: 0 }}",
+        "            datasourceUid: prometheus",
+        "            model:",
+        "              refId: A",
+        f"              expr: '{expr}'",
+        "              instant: true",
+        "              intervalMs: 15000",
+        "              maxDataPoints: 43200",
+        "          - refId: B",
+        "            datasourceUid: __expr__",
+        "            model: { refId: B, type: reduce, expression: A, reducer: last }",
+        "          - refId: C",
+        "            datasourceUid: __expr__",
+        "            model:",
+        "              refId: C",
+        "              type: threshold",
+        "              expression: B",
+        f"              conditions: [{{ evaluator: {{ type: {op}, params: [{threshold}] }} }}]",
+        "        noDataState: OK",
+        "        execErrState: Alerting",
+        f"        for: {for_}",
+        "        isPaused: false",
+        f"        labels: {{ severity: {severity} }}",
+        "        annotations:",
+        f"          summary: '{summary}'",
+        f"          description: '{description}'",
+    ]
+
+
+def grafana_alerting() -> str:
+    """Grafana alert rules, contact point (e-mail + webhook into Kibana) and notification policy."""
+    expected = " or ".join(f'label_replace(vector(1), "service", "{c}", "", "")' for c in WATCHED_CONTAINERS)
+    running = ('label_replace(max by (container_label_com_docker_compose_service) (container_last_seen), '
+               '"service", "$1", "container_label_com_docker_compose_service", "(.+)")')
+    lines = [
+        "# GENERATED by scripts/generate_deploy.py - edit the generator, not this file.",
+        "# Grafana alerting: rules, where notifications go, and how they are grouped (docs/logging-and-alerts.md).",
+        "# $$ is a literal $ (Grafana expands $VARIABLES in provisioning files; ALERT_EMAIL_TO comes from .env).",
+        "apiVersion: 1",
+        "",
+        "contactPoints:",
+        "  - orgId: 1",
+        "    name: codeguardian-notify",
+        "    receivers:",
+        "      - uid: cg-email",
+        "        type: email",
+        "        settings: { addresses: \"${ALERT_EMAIL_TO}\", singleEmail: true }",
+        "        disableResolveMessage: false",
+        "      - uid: cg-kibana   # every notification is also stored in Elasticsearch -> Kibana \"Alerts\" dashboard",
+        "        type: webhook",
+        "        settings: { url: \"http://logstash:8090/\", httpMethod: POST }",
+        "        disableResolveMessage: false",
+        "",
+        "policies:",
+        "  - orgId: 1",
+        "    receiver: codeguardian-notify",
+        "    group_by: [alertname, service]",
+        "    group_wait: 30s",
+        "    group_interval: 2m",
+        "    repeat_interval: 4h",
+        "",
+        "groups:",
+        "  - orgId: 1",
+        "    name: codeguardian",
+        "    folder: CodeGuardian",
+        "    interval: 1m",
+        "    rules:",
+    ]
+    lines += _rule("cg-service-down", "CodeGuardian service down",
+                   'up{job=~"codeguardian-.*|cadvisor|node-exporter"}', "lt", 1,
+                   "{{ if $labels.service }}{{ $labels.service }}{{ else }}{{ $labels.job }}{{ end }} is DOWN",
+                   "Prometheus cannot reach {{ $labels.instance }} (job {{ $labels.job }}) for 1 minute.",
+                   "critical")
+    lines += _rule("cg-container-down", "CodeGuardian container down", f"({expected}) unless on(service) {running}",
+                   "gt", 0, "Container {{ $labels.service }} is not running",
+                   "cAdvisor has not seen the {{ $labels.service }} container for 1 minute.", "critical")
+    lines += _rule("cg-container-restarting", "CodeGuardian container restarting",
+                   'sum by (service) (label_replace(changes(container_start_time_seconds{name=~".+"}[15m]), '
+                   '"service", "$1", "container_label_com_docker_compose_service", "(.+)"))',
+                   "gt", 2, "{{ $labels.service }} restarted {{ $values.B }} times in 15 minutes",
+                   "The container keeps crashing; check: docker compose logs {{ $labels.service }}.", "warning",
+                   for_="0s", window=900)
+    lines += _rule("cg-disk-full", "VM disk almost full",
+                   '100 * (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} '
+                   '/ node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"})',
+                   "gt", 85, "VM disk is {{ $values.B }}% full", "Free space or enlarge the OS disk.", "warning",
+                   for_="5m")
+    lines += _rule("cg-memory-high", "VM memory almost exhausted",
+                   "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+                   "gt", 92, "VM memory is {{ $values.B }}% used", "Containers may be killed (exit code 137).",
+                   "warning", for_="10m")
+    lines += _rule("cg-api-errors", "CodeGuardian API error rate high",
+                   'sum by (service) (rate(codeguardian_http_requests_total{status=~"5..",route!="/metrics"}[5m])) '
+                   '/ sum by (service) (rate(codeguardian_http_requests_total{route!="/metrics"}[5m]))',
+                   "gt", 0.05, "{{ $labels.service }}: more than 5% of requests fail (5xx)",
+                   "Check: docker compose logs {{ $labels.service }}.", "warning", for_="5m")
+    lines += _rule("cg-agent-failures", "CodeGuardian agent failures",
+                   "sum by (agent) (increase(codeguardian_agent_failures_total[15m]))",
+                   "gt", 3, "Agent {{ $labels.agent }} failed {{ $values.B }} times in 15 minutes",
+                   "See the CodeGuardian - AI Agents dashboard and the agent logs in Kibana.", "warning",
+                   for_="0s", window=900)
+    return "\n".join(lines) + "\n"
 
 
 def prometheus_config(host=lambda svc: svc, node_exporter=f"{MONITORING_GATEWAY}:9100",
@@ -298,6 +539,9 @@ def main() -> None:
     (ROOT / "docker-compose.yml").write_text(compose())
     PROMETHEUS_DIR.mkdir(parents=True, exist_ok=True)
     (PROMETHEUS_DIR / "prometheus.yml").write_text(prometheus_config())
+    alerting = ROOT / "monitoring" / "grafana" / "provisioning" / "alerting"
+    alerting.mkdir(parents=True, exist_ok=True)
+    (alerting / "codeguardian-alerts.yml").write_text(grafana_alerting())
     print(f"wrote {len(SERVICES) - 1} Dockerfiles, docker-compose.yml and monitoring/prometheus/prometheus.yml")
 
 

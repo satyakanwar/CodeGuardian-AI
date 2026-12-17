@@ -70,8 +70,31 @@ def build_mcp_app(mcp: FastMCP, service: str, allowed_callers: set[str],
     return inner
 
 
+def allowed_mcp_hosts(s=None) -> list[str]:
+    """Host headers the MCP servers accept (MCP SDK DNS-rebinding protection; anything else gets 421).
+
+    The SDK default allows only localhost, which breaks every other network: in Docker the scanner calls
+    http://mcp-repository:8201/mcp. Allowed: localhost, this service's own name, the hosts of the configured
+    MCP_*_URL values and MCP_ALLOWED_HOSTS (comma separated, e.g. for Azure Container Apps host names).
+    """
+    from urllib.parse import urlsplit
+
+    s = s or get_settings()
+    hosts = {"127.0.0.1", "localhost", "[::1]", s.service_name}
+    for u in (s.mcp_repository_url, s.mcp_analysis_url, s.mcp_github_url):
+        h = urlsplit(u).hostname
+        if h:
+            hosts.add(f"[{h}]" if ":" in h else h)
+    hosts |= {h.strip() for h in s.mcp_allowed_hosts.split(",") if h.strip()}
+    return sorted(hosts | {f"{h}:*" for h in hosts})
+
+
 def new_fastmcp(name: str, instructions: str) -> FastMCP:
-    return FastMCP(name, instructions=instructions, stateless_http=True, json_response=True)
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=allowed_mcp_hosts())
+    return FastMCP(name, instructions=instructions, stateless_http=True, json_response=True,
+                   transport_security=security)
 
 
 class McpToolClient:

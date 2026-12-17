@@ -1,8 +1,9 @@
 # Automatic HTTPS (Let's Encrypt) for CG_DOMAIN; HTTP redirects to HTTPS.
 #   https://<domain>/           -> CodeGuardian UI (nginx, which proxies /api and /webhooks to the gateway)
-#   https://<domain>/grafana/   -> Grafana (login required). Optionally restrict it to your own IP ranges with
+#   https://<domain>/grafana/   -> Grafana (login required).
+#   https://<domain>/kibana/    -> Kibana (Elastic login required); optional allowlist KIBANA_ALLOWED_CIDRS. Optionally restrict it to your own IP ranges with
 #                                  GRAFANA_ALLOWED_CIDRS in .env (space separated), e.g. "203.0.113.10/32".
-# Prometheus, Node Exporter and cAdvisor are never routed here.
+# Prometheus, Node Exporter, cAdvisor, Elasticsearch and Logstash are never routed here.
 {
 	email {$CG_ACME_EMAIL}
 }
@@ -22,6 +23,13 @@
 		@outside not remote_ip {$GRAFANA_ALLOWED_CIDRS:0.0.0.0/0 ::/0}
 		respond @outside 403
 		reverse_proxy grafana:3000
+	}
+
+	@kibana path /kibana /kibana/*
+	handle @kibana {
+		@outside_kibana not remote_ip {$KIBANA_ALLOWED_CIDRS:0.0.0.0/0 ::/0}
+		respond @outside_kibana 403
+		reverse_proxy kibana:5601
 	}
 
 	handle {

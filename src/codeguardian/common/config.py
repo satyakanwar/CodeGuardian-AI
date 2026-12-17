@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     mcp_repository_url: str = "http://127.0.0.1:8201/mcp"
     mcp_analysis_url: str = "http://127.0.0.1:8202/mcp"
     mcp_github_url: str = "http://127.0.0.1:8203/mcp"
+    mcp_allowed_hosts: str = ""  # extra Host headers MCP servers accept (comma separated)
 
     # --- limits ---------------------------------------------------------------
     max_repo_size_mb: int = 500

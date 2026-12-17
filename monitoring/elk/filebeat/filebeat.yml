@@ -1,0 +1,35 @@
+# Filebeat: reads the Docker json-file logs of this Compose project's containers and sends them to Logstash.
+# Docker metadata (Compose service name) is added from the read-only Docker socket.
+filebeat.inputs:
+  - type: filestream
+    id: docker-containers
+    paths:
+      - /var/lib/docker/containers/*/*.log
+    prospector.scanner.symlinks: true
+    parsers:
+      - container:
+          stream: all
+          format: docker
+
+processors:
+  - add_docker_metadata:
+      host: "unix:///var/run/docker.sock"
+  # only containers started by Docker Compose (this project); and not the log pipeline's own containers,
+  # whose verbose logs would otherwise feed back into themselves
+  - drop_event:
+      when:
+        or:
+          - not:
+              has_fields: ["container.labels.com_docker_compose_service"]
+          - equals: { container.labels.com_docker_compose_service: filebeat }
+          - equals: { container.labels.com_docker_compose_service: logstash }
+          - equals: { container.labels.com_docker_compose_service: elasticsearch }
+          - equals: { container.labels.com_docker_compose_service: kibana }
+          - equals: { container.labels.com_docker_compose_service: elk-setup }
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: warning
+logging.metrics.enabled: false
+http.enabled: false

@@ -66,6 +66,11 @@ The `codeguardian` owner is the legacy shared database, used only by low-level u
 - Dashboards: four community dashboards (grafana.com 1860, 21743, 3681, 16110 — adapted, see
   `monitoring/grafana/SOURCES.md`) plus one custom AI-agent dashboard; provisioned from files.
 - Azure Monitor / Application Insights are not used on the VM. The Container Apps path in `infra/bicep` is unchanged.
+- Logs: Filebeat ships every container's logs to Logstash, which parses the JSON log lines (service, level,
+  `scan_id`, `correlation_id`) into Elasticsearch; Kibana at `/kibana/` has the *Logs overview* and *Alerts*
+  dashboards ([logging-and-alerts.md](logging-and-alerts.md)).
+- Alerts: Grafana alert rules (service down, container down, restarts, disk, memory, API errors, agent failures)
+  notify by e-mail and write every notification to Elasticsearch, shown on the Kibana *Alerts* dashboard.
 - Guide: [vm-deployment.md](vm-deployment.md).
 
 ## Decisions and differences from the PDF

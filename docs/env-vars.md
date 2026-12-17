@@ -111,4 +111,10 @@ Every setting is read from the environment (or `.env` locally). Names are case-i
 | `GRAFANA_ALLOWED_CIDRS` | all | source ranges allowed to open `/grafana` through Caddy |
 | `PROMETHEUS_RETENTION_TIME`, `PROMETHEUS_RETENTION_SIZE` | `15d`, `5GB` | Prometheus data retention |
 | `PROMETHEUS_IMAGE`, `GRAFANA_IMAGE`, `NODE_EXPORTER_IMAGE`, `CADVISOR_IMAGE` | pinned in docker-compose.yml | override an image tag without editing files |
-
+| `ELASTIC_VERSION` | 9.6.0 | one version for Elasticsearch, Logstash, Kibana, Filebeat |
+| `ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD`, `LOGSTASH_WRITER_PASSWORD`, `KIBANA_ENCRYPTION_KEY` | (required) | ELK secrets; Kibana login is user `elastic` |
+| `LOG_RETENTION_DAYS` | 7 | days of log lines kept in Elasticsearch |
+| `KIBANA_ALLOWED_CIDRS` | all | source ranges allowed to open `/kibana` through Caddy |
+| `ES_HEAP`, `ES_MEM_LIMIT`, `LOGSTASH_HEAP`, `LOGSTASH_MEM_LIMIT`, `KIBANA_MEM_LIMIT` | 1g, 2g, 512m, 1g, 1g | ELK memory |
+| `ALERT_EMAIL_TO` | | where alert e-mails go |
+| `GRAFANA_SMTP_ENABLED`, `GRAFANA_SMTP_HOST`, `GRAFANA_SMTP_USER`, `GRAFANA_SMTP_PASSWORD`, `GRAFANA_SMTP_FROM` | false, smtp.gmail.com:587 | SMTP account Grafana sends alert e-mails with |

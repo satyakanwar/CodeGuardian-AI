@@ -202,6 +202,7 @@ docs/                      architecture, API, env vars, GitHub App, Azure deploy
 - [Azure deployment](docs/azure-deployment.md)
 - [Azure VM with Docker, CI/CD](docs/vm-deployment.md)
 - [Monitoring: Prometheus + Grafana, metrics, dashboards](docs/monitoring.md)
+- [Logs (ELK: Elasticsearch, Logstash, Kibana, Filebeat) and alerts](docs/logging-and-alerts.md)
 - [Real GitHub PRs and Azure Blob Storage (local run)](docs/real-github-and-blob.md)
 - [Security model](docs/security.md)
 - [Testing and evaluation](docs/testing.md)

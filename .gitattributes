@@ -1,0 +1,5 @@
+# shell scripts and container config must keep Unix line endings, even when committed from Windows
+*.sh text eol=lf
+*.conf text eol=lf
+monitoring/** text eol=lf
+Caddyfile text eol=lf

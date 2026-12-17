@@ -345,14 +345,124 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3000/}
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/codeguardian/codeguardian-agents.json"
+      # alert e-mails (optional; alerts are always shown in Grafana and Kibana): docs/logging-and-alerts.md
+      GF_SMTP_ENABLED: "${GRAFANA_SMTP_ENABLED:-false}"
+      GF_SMTP_HOST: ${GRAFANA_SMTP_HOST:-smtp.gmail.com:587}
+      GF_SMTP_USER: ${GRAFANA_SMTP_USER:-}
+      GF_SMTP_PASSWORD: ${GRAFANA_SMTP_PASSWORD:-}
+      GF_SMTP_FROM_ADDRESS: ${GRAFANA_SMTP_FROM:-${GRAFANA_SMTP_USER:-codeguardian@localhost}}
+      GF_SMTP_FROM_NAME: CodeGuardian alerts
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-root@localhost}
     volumes:
       - grafana-data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    networks: [monitoring, public]   # public: reached by Caddy at https://<domain>/grafana/
+    networks: [monitoring, public, logging]   # public: Caddy (/grafana/); logging: alert webhook to Logstash
     ports: ["127.0.0.1:3000:3000"]   # localhost only; production removes it (docker-compose.prod.yml)
     healthcheck: { test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/api/health || exit 1"], interval: 30s, timeout: 5s, retries: 5, start_period: 30s }
     depends_on: { prometheus: { condition: service_healthy } }
+
+  # ------------------------------------------------------------------ logs: ELK (docs/logging-and-alerts.md)
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-9.6.0}
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    environment:
+      discovery.type: single-node
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"       # private Docker network only; never published
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"                      # saves memory; not used
+      ES_JAVA_OPTS: -Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g}
+    mem_limit: ${ES_MEM_LIMIT:-2g}
+    ulimits: { memlock: { soft: -1, hard: -1 }, nofile: { soft: 65536, hard: 65536 } }
+    volumes: [elasticsearch-data:/usr/share/elasticsearch/data]
+    networks: [logging]   # no published port
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+
+  elk-setup:   # one-shot: passwords, writer user, index templates, retention, Kibana dashboards and rules
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-9.6.0}
+    restart: "no"
+    user: "0"
+    entrypoint: ["bash", "/setup/setup.sh", "es"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD:?set LOGSTASH_WRITER_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+    volumes: [./monitoring/elk/setup:/setup:ro, ./monitoring/elk/kibana:/kibana:ro]
+    networks: [logging]
+    depends_on: { elasticsearch: { condition: service_healthy } }
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${ELASTIC_VERSION:-9.6.0}
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    environment:
+      LS_JAVA_OPTS: -Xms${LOGSTASH_HEAP:-512m} -Xmx${LOGSTASH_HEAP:-512m}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD:?set LOGSTASH_WRITER_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      PIPELINE_WORKERS: "1"
+      XPACK_MONITORING_ENABLED: "false"
+      CONFIG_RELOAD_AUTOMATIC: "false"
+    mem_limit: ${LOGSTASH_MEM_LIMIT:-1g}
+    volumes: [./monitoring/elk/logstash/pipeline:/usr/share/logstash/pipeline:ro]
+    networks: [logging, monitoring]   # monitoring: receives Grafana alert webhooks
+    healthcheck: { test: ["CMD-SHELL", "curl -fs http://localhost:9600/ >/dev/null"], interval: 30s, timeout: 10s, retries: 10, start_period: 90s }
+    depends_on: { elk-setup: { condition: service_completed_successfully } }
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION:-9.6.0}
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env (see docs/logging-and-alerts.md)}
+      SERVER_BASEPATH: /kibana
+      SERVER_REWRITEBASEPATH: "true"
+      SERVER_PUBLICBASEURL: ${KIBANA_PUBLIC_URL:-http://localhost:5601/kibana}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY:?set KIBANA_ENCRYPTION_KEY in .env (see docs/logging-and-alerts.md)}
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      TELEMETRY_OPTIN: "false"
+      NODE_OPTIONS: "--max-old-space-size=768"
+    mem_limit: ${KIBANA_MEM_LIMIT:-1g}
+    networks: [logging, public]   # public: reached by Caddy at https://<domain>/kibana/
+    ports: ["127.0.0.1:5601:5601"]   # localhost only; production removes it (docker-compose.prod.yml)
+    healthcheck: { test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/kibana/api/status | grep -qE '200|401'"], interval: 30s, timeout: 10s, retries: 20, start_period: 120s }
+    depends_on: { elk-setup: { condition: service_completed_successfully } }
+
+  kibana-setup:   # one-shot: imports the Kibana data views, dashboards and rules once Kibana is up
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-9.6.0}
+    restart: "no"
+    user: "0"
+    entrypoint: ["bash", "/setup/setup.sh", "kibana"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env (see docs/logging-and-alerts.md)}
+    volumes: [./monitoring/elk/setup:/setup:ro, ./monitoring/elk/kibana:/kibana:ro]
+    networks: [logging]
+    depends_on: { kibana: { condition: service_healthy } }
+
+  filebeat:   # ships every container's logs (Docker json-file logs) to Logstash
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_VERSION:-9.6.0}
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    user: root   # must read /var/lib/docker/containers and the Docker socket (read-only)
+    command: ["filebeat", "-e", "--strict.perms=false"]
+    mem_limit: 256m
+    volumes:
+      - ./monitoring/elk/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat-data:/usr/share/filebeat/data
+    networks: [logging]
+    depends_on: { logstash: { condition: service_healthy } }
 
 volumes:
   rabbitmq-data: {}
@@ -360,6 +470,8 @@ volumes:
   demo-repos: {}
   prometheus-data: {}
   grafana-data: {}
+  elasticsearch-data: {}
+  filebeat-data: {}
   auth-db: {}
   findings-db: {}
   github-integration-db: {}
@@ -373,6 +485,7 @@ volumes:
 networks:
   internal: {}
   public: {}
+  logging: {}   # Filebeat -> Logstash -> Elasticsearch <- Kibana
   monitoring:  # private bridge; its gateway address is where Node Exporter listens
     driver_opts: { com.docker.network.bridge.name: cg-monitoring }
     ipam: { config: [{ subnet: 172.31.250.0/24, gateway: 172.31.250.1 }] }

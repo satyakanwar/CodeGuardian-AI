@@ -36,6 +36,10 @@ az vm show -d -g rg-codeguardian -n vm-codeguardian --query publicIps -o tsv
 (Portal equivalent: Ubuntu Server 24.04 LTS, `Standard_D4s_v5` — 4 vCPU / 16 GB, 128 GB disk, SSH key, inbound
 ports: SSH from your IP only, HTTP, HTTPS.)
 
+**Size:** the application with Prometheus/Grafana needs about 3 GB of memory; the ELK stack (logs) adds about
+2.5 GB. Use at least **8 GB** (e.g. `Standard_B2ms` / `Standard_D2s_v5`) and add 4 GB of swap; 4 vCPU / 16 GB is
+comfortable. Elasticsearch also needs `vm.max_map_count=262144` (docs/logging-and-alerts.md → Set up).
+
 **Network security group: never open 3000, 8000, 9090, 9100, 8080 or 15672.** Those services are bound to
 localhost or to private Docker networks anyway; the NSG is the second layer. Create a DNS A record
 (e.g. `codeguardian.example.com`) pointing at the public IP. Outbound internet is needed for GitHub, Azure
@@ -98,6 +102,8 @@ nano .env
 | `GITHUB_MODE`, `GITHUB_APP_*` | `app` + App settings (docs/github-app-setup.md) | real PR checks |
 | `PUBLIC_APP_URL` | `https://codeguardian.example.com` | "Details" links on GitHub checks |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | empty | monitoring is Prometheus + Grafana |
+| `ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD`, `LOGSTASH_WRITER_PASSWORD`, `KIBANA_ENCRYPTION_KEY` | `openssl rand -hex 32` each | ELK stack (required); Kibana login = user `elastic` |
+| `ALERT_EMAIL_TO`, `GRAFANA_SMTP_*` | your e-mail + SMTP login | alert e-mails (docs/logging-and-alerts.md) |
 | `CG_IMAGE_PREFIX` | `ghcr.io/<owner>/codeguardian` when using CI/CD images | step 7b |
 
 Secrets stay in `.env` on the VM (`chmod 600`, git-ignored) — or in Azure Key Vault if you later move to

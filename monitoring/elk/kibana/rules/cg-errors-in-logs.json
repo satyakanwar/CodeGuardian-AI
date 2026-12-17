@@ -1,0 +1,30 @@
+{
+  "name": "CodeGuardian: errors in logs (last 5 min)",
+  "rule_type_id": ".es-query",
+  "consumer": "stackAlerts",
+  "schedule": {
+    "interval": "1m"
+  },
+  "tags": [
+    "codeguardian"
+  ],
+  "actions": [],
+  "params": {
+    "searchType": "esQuery",
+    "index": [
+      "codeguardian-logs-*"
+    ],
+    "timeField": "@timestamp",
+    "esQuery": "{\"query\": {\"terms\": {\"log.level\": [\"error\", \"critical\"]}}}",
+    "size": 20,
+    "threshold": [
+      0
+    ],
+    "thresholdComparator": ">",
+    "timeWindowSize": 5,
+    "timeWindowUnit": "m",
+    "excludeHitsFromPreviousRun": false,
+    "aggType": "count",
+    "groupBy": "all"
+  }
+}

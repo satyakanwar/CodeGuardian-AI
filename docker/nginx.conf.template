@@ -7,8 +7,13 @@ server {
   add_header Referrer-Policy no-referrer always;
   add_header Content-Security-Policy "default-src 'self'; connect-src 'self' https://login.microsoftonline.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src https://login.microsoftonline.com" always;
 
-  location /api/ { proxy_pass ${API_UPSTREAM}; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; client_max_body_size 6m; }
-  location /webhooks/ { proxy_pass ${API_UPSTREAM}; client_max_body_size 6m; }
+  # Docker's DNS, re-queried every 10 s: when the gateway container is recreated it gets a new IP address,
+  # and a fixed upstream would keep sending requests to the old one (502 Bad Gateway).
+  resolver 127.0.0.11 valid=10s ipv6=off;
+  set $api_upstream ${API_UPSTREAM};
+
+  location /api/ { proxy_pass $api_upstream; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; client_max_body_size 6m; }
+  location /webhooks/ { proxy_pass $api_upstream; client_max_body_size 6m; }
   location = /health { return 200 'ok'; }
   location /assets/ { expires 7d; add_header Cache-Control "public, immutable"; }
   location / { try_files $uri /index.html; }

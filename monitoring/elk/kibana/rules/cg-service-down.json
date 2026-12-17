@@ -1,0 +1,30 @@
+{
+  "name": "CodeGuardian: service or container down",
+  "rule_type_id": ".es-query",
+  "consumer": "stackAlerts",
+  "schedule": {
+    "interval": "1m"
+  },
+  "tags": [
+    "codeguardian"
+  ],
+  "actions": [],
+  "params": {
+    "searchType": "esQuery",
+    "index": [
+      "codeguardian-alerts-*"
+    ],
+    "timeField": "@timestamp",
+    "esQuery": "{\"query\": {\"bool\": {\"filter\": [{\"term\": {\"alert.status\": \"firing\"}}, {\"terms\": {\"alert.name\": [\"CodeGuardian service down\", \"CodeGuardian container down\"]}}]}}}",
+    "size": 20,
+    "threshold": [
+      0
+    ],
+    "thresholdComparator": ">",
+    "timeWindowSize": 5,
+    "timeWindowUnit": "m",
+    "excludeHitsFromPreviousRun": false,
+    "aggType": "count",
+    "groupBy": "all"
+  }
+}

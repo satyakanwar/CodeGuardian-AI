@@ -25,6 +25,11 @@ def test_generated_files_are_up_to_date():
     gen = _script("generate_deploy")
     assert (ROOT / "docker-compose.yml").read_text() == gen.compose(), "run python scripts/generate_deploy.py"
     assert (ROOT / "monitoring/prometheus/prometheus.yml").read_text() == gen.prometheus_config()
+    alerting = ROOT / "monitoring/grafana/provisioning/alerting/codeguardian-alerts.yml"
+    assert alerting.read_text() == gen.grafana_alerting()
+    kib = _script("build_kibana_objects")
+    for rel, text in kib.render().items():
+        assert (kib.OUT / rel).read_text() == text, f"run python scripts/build_kibana_objects.py ({rel})"
     dash = _script("build_dashboards")
     for rel, build in dash.BUILD.items():
         assert (dash.OUT / rel).read_text() == dash.render(build()), f"run python scripts/build_dashboards.py ({rel})"
@@ -82,3 +87,43 @@ def test_metric_labels_are_low_cardinality():
         names = getattr(value, "_labelnames", None)
         if names is not None:
             assert not forbidden & set(names), (value._name, names)
+
+
+def test_elk_stack_is_private_and_needs_secrets():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    svcs = compose["services"]
+    for name in ("elasticsearch", "logstash", "filebeat", "elk-setup", "kibana-setup"):
+        assert "ports" not in svcs[name], name
+        assert "public" not in svcs[name].get("networks", []), name
+    assert svcs["kibana"]["ports"] == ["127.0.0.1:5601:5601"]
+    assert "ELASTIC_PASSWORD:?" in svcs["elasticsearch"]["environment"]["ELASTIC_PASSWORD"]
+    assert "KIBANA_ENCRYPTION_KEY:?" in svcs["kibana"]["environment"]["XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY"]
+    assert svcs["kibana"]["environment"]["ELASTICSEARCH_USERNAME"] == "kibana_system"   # never the superuser
+    assert all(v.endswith(":ro") for v in svcs["filebeat"]["volumes"] if "docker" in v)  # Docker socket read-only
+    versions = {svcs[s]["image"].rsplit(":", 1)[1] for s in ("elasticsearch", "logstash", "kibana", "filebeat")}
+    assert len(versions) == 1, "Elastic components must share one version"
+    for name in ("elasticsearch", "logstash", "kibana", "filebeat"):
+        assert svcs[name]["restart"] == "unless-stopped" and "mem_limit" in svcs[name]
+    prod = (ROOT / "docker-compose.prod.yml").read_text()
+    assert "kibana:\n    ports: !reset []" in prod
+    pipeline = (ROOT / "monitoring/elk/logstash/pipeline/codeguardian.conf").read_text()
+    assert 'user => "logstash_writer"' in pipeline and "elastic\"" not in pipeline
+
+
+def test_alerts_cover_every_container_and_escape_templates():
+    gen = _script("generate_deploy")
+    alerting = yaml.safe_load(gen.grafana_alerting())
+    titles = {r["title"] for r in alerting["groups"][0]["rules"]}
+    assert {"CodeGuardian service down", "CodeGuardian container down"} <= titles
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    scraped = set(SERVICES) | {"prometheus", "node-exporter", "cadvisor", "grafana"}
+    one_shot = {"base", "elk-setup", "kibana-setup"}
+    unwatched = set(compose["services"]) - scraped - one_shot - set(gen.WATCHED_CONTAINERS)
+    assert not unwatched, f"containers without a down alert: {unwatched}"
+    text = gen.grafana_alerting()
+    assert "{{ $labels" not in text and '"$1"' not in text  # provisioning would expand single $ as env vars
+    receivers = {r["type"] for r in alerting["contactPoints"][0]["receivers"]}
+    assert receivers == {"email", "webhook"}
+    # the Kibana "service down" rule matches the Grafana alert titles exactly
+    rule = json.loads((ROOT / "monitoring/elk/kibana/rules/cg-service-down.json").read_text())
+    assert set(json.loads(rule["params"]["esQuery"])["query"]["bool"]["filter"][1]["terms"]["alert.name"]) <= titles

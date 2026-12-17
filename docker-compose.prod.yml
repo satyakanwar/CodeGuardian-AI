@@ -15,6 +15,7 @@ services:
       CG_DOMAIN: ${CG_DOMAIN:?set CG_DOMAIN in .env (e.g. codeguardian.example.com)}
       CG_ACME_EMAIL: ${CG_ACME_EMAIL:?set CG_ACME_EMAIL in .env (Let's Encrypt account e-mail)}
       GRAFANA_ALLOWED_CIDRS: ${GRAFANA_ALLOWED_CIDRS:-0.0.0.0/0 ::/0}
+      KIBANA_ALLOWED_CIDRS: ${KIBANA_ALLOWED_CIDRS:-0.0.0.0/0 ::/0}
     volumes:
       - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -51,6 +52,11 @@ services:
       GF_SECURITY_COOKIE_SECURE: "true"
       GF_SECURITY_COOKIE_SAMESITE: strict
       GF_AUTH_LOGIN_MAXIMUM_INACTIVE_LIFETIME_DURATION: 7d
+
+  kibana:
+    ports: !reset []            # https://<domain>/kibana/ through Caddy (Elastic login required)
+    environment:
+      SERVER_PUBLICBASEURL: https://${CG_DOMAIN}/kibana
 
 volumes:
   caddy-data: {}
