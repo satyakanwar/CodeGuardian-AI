@@ -5,6 +5,8 @@
 # Registry images: set CG_IMAGE_PREFIX / CG_IMAGE_TAG in .env, then docker compose pull && docker compose up -d
 # Production VM:   add -f docker-compose.prod.yml (HTTPS via Caddy). See docs/vm-deployment.md and docs/monitoring.md.
 
+name: codeguardian-ai   # fixed project name: alerts and log shipping select this project's containers
+
 x-service: &service
   env_file: [.env]
   networks: [internal]

@@ -14,13 +14,13 @@ filebeat.inputs:
 processors:
   - add_docker_metadata:
       host: "unix:///var/run/docker.sock"
-  # only containers started by Docker Compose (this project); and not the log pipeline's own containers,
-  # whose verbose logs would otherwise feed back into themselves
+  # only this Compose project's containers (other projects on the same VM are ignored), and not the log
+  # pipeline's own containers, whose verbose logs would otherwise feed back into themselves
   - drop_event:
       when:
         or:
           - not:
-              has_fields: ["container.labels.com_docker_compose_service"]
+              equals: { container.labels.com_docker_compose_project: codeguardian-ai }
           - equals: { container.labels.com_docker_compose_service: filebeat }
           - equals: { container.labels.com_docker_compose_service: logstash }
           - equals: { container.labels.com_docker_compose_service: elasticsearch }

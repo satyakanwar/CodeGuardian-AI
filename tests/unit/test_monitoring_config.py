@@ -121,7 +121,11 @@ def test_alerts_cover_every_container_and_escape_templates():
     unwatched = set(compose["services"]) - scraped - one_shot - set(gen.WATCHED_CONTAINERS)
     assert not unwatched, f"containers without a down alert: {unwatched}"
     text = gen.grafana_alerting()
-    assert "{{ $labels" not in text and '"$1"' not in text  # provisioning would expand single $ as env vars
+    # Grafana expands environment variables in this file and "$$" does not survive: the only "$" allowed is the
+    # e-mail address variable
+    assert text.replace("${ALERT_EMAIL_TO}", "").count("$") == 0
+    assert 'container_label_com_docker_compose_project="codeguardian-ai"' in text
+    assert yaml.safe_load((ROOT / "docker-compose.yml").read_text())["name"] == gen.PROJECT
     receivers = {r["type"] for r in alerting["contactPoints"][0]["receivers"]}
     assert receivers == {"email", "webhook"}
     # the Kibana "service down" rule matches the Grafana alert titles exactly
