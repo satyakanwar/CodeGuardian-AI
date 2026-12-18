@@ -203,12 +203,54 @@ def _route_template(scope) -> str:
     return "unmatched"
 
 
+# Operations each agent performs (the orchestrator's A2A calls). Used to create every known series at 0 when a
+# service starts: Prometheus' increase()/rate() can only count an event after it has seen the counter's earlier
+# value, so a series that first appears already at 1 would hide that first event (e.g. "0 successful runs").
+AGENT_OPERATIONS = {
+    "scanner": ["scan", "cleanup"],
+    "validator": ["validate"],
+    "reporter": ["generate"],
+    "report-validator": ["validate_report"],
+    "pr-gate": ["open_check", "decide"],
+}
+CALL_OUTCOMES = ["success", "agent_error", "timeout", "transport_error", "protocol_error"]
+
+
+def prime(service: str) -> None:
+    """Creates this service's known label combinations with value 0 (real zeros: nothing has happened yet)."""
+    from codeguardian.schemas.v1 import Decision, ScanType, Verdict, WorkflowStatus
+
+    if service in AGENT_OPERATIONS:
+        AGENT_ACTIVE.labels(service)
+        for op in AGENT_OPERATIONS[service]:
+            AGENT_DURATION.labels(service, op)
+            for outcome in ("success", "failure"):
+                AGENT_EXECUTIONS.labels(service, op, outcome)
+    if service == "validator":
+        for verdict in [*Verdict, "validation_unavailable"]:
+            FINDINGS_VALIDATED.labels(str(verdict))
+    if service == "orchestrator":
+        for agent, ops in AGENT_OPERATIONS.items():
+            for op in ops:
+                AGENT_RETRIES.labels(agent, op)
+                AGENT_CALL_DURATION.labels(agent, op)
+                for outcome in CALL_OUTCOMES:
+                    AGENT_CALLS.labels(agent, op, outcome)
+        for decision in Decision:
+            PR_DECISIONS.labels(decision.value)
+        for scan_type in ScanType:
+            for status in (WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.CANCELLED,
+                           WorkflowStatus.AWAITING_APPROVAL, WorkflowStatus.SUPERSEDED):
+                SCANS_FINISHED.labels(scan_type.value, status.value)
+
+
 def install(app, service: str):
-    """Wraps an ASGI app and publishes the service-info series. Returns the wrapped app."""
+    """Wraps an ASGI app, publishes the service-info series and primes known series. Returns the wrapped app."""
     from codeguardian.common.config import get_settings
 
     s = get_settings()
     SERVICE_INFO.labels(service, _version(), s.event_bus_mode, s.llm_mode).set(1)
+    prime(service)
     return MetricsMiddleware(app, service)
 
 

@@ -190,3 +190,17 @@ async def test_azure_llm_records_tokens_and_rejects_unparsed_output():
         await llm._structured(Explanation, "hi", "explain")
     assert value("codeguardian_llm_requests_total", operation="explain", model="unit-gpt",
                  outcome="invalid_output") == 1
+
+
+def test_known_series_start_at_zero_so_the_first_event_is_counted():
+    """A counter that first appears already at 1 hides its first event from increase(); primed series exist at 0."""
+    metrics.prime("scanner")
+    metrics.prime("orchestrator")
+    metrics.prime("validator")
+    assert REGISTRY.get_sample_value("codeguardian_agent_executions_total",
+                                     {"agent": "scanner", "operation": "scan", "outcome": "success"}) is not None
+    assert REGISTRY.get_sample_value("codeguardian_pr_decisions_total", {"decision": "BLOCK"}) is not None
+    assert REGISTRY.get_sample_value("codeguardian_scans_finished_total",
+                                     {"scan_type": "PR", "status": "COMPLETED"}) is not None
+    assert REGISTRY.get_sample_value("codeguardian_findings_validated_total",
+                                     {"verdict": "FALSE_POSITIVE"}) is not None
