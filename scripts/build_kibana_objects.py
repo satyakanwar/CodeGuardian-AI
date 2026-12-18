@@ -74,7 +74,10 @@ def lens(id_: str, title: str, view: str, vis_type: str, columns: dict, visualiz
             "attributes": {
                 "title": title, "description": "", "visualizationType": vis_type,
                 "state": {"datasourceStates": {"formBased": {"layers": {layer: {
-                              "columns": columns, "columnOrder": list(columns), "incompleteColumns": {},
+                              "columns": columns, "incompleteColumns": {},
+                              # Lens requires bucket columns (terms, date histogram) before metric columns
+                              "columnOrder": [k for k, c in columns.items() if c["isBucketed"]]
+                              + [k for k, c in columns.items() if not c["isBucketed"]],
                               "sampling": 1}}}},
                           "visualization": {**visualization, **({"layerId": layer} if "layerId" in visualization
                                                                   else {})},
@@ -90,7 +93,8 @@ def metric(id_: str, title: str, view: str, column: dict) -> dict:
 
 def bars_over_time(id_: str, title: str, view: str, split_field: str, query: str = "",
                    series: str = "bar_stacked") -> dict:
-    cols = {"x": col_date(), "y": col_count(), "s": col_terms(split_field, "y", 15)}
+    # breakdown (terms) first, then the date histogram, then the count, as Lens itself saves it
+    cols = {"s": col_terms(split_field, "y", 15), "x": col_date(), "y": col_count()}
     vis = {"legend": {"isVisible": True, "position": "right"}, "valueLabels": "hide", "fittingFunction": "None",
            "preferredSeriesType": series,
            "layers": [{"layerId": "layer1", "accessors": ["y"], "position": "top", "seriesType": series,
